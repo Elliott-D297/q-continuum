@@ -23,6 +23,7 @@
 #include "vizfe.h"
 #include "fesweep.h"
 #include "fehand.h"
+#include "fecfd.h"
 #include "pl_util.h"
 
 static int fails;
@@ -163,6 +164,34 @@ static void frd_last_mean(const char *name, const char *block, Acc *a)
         if (in && !strncmp(line, " -1", 3) && strlen(line) >= 25) { char b[16]; memcpy(b, line + 13, 12); b[12] = 0; sum += atof(b); n++; }
     }
     fclose(f);
+}
+
+/* plan B9: a one-cell OpenFOAM case the size of the bar in metres (0.1 x 0.01 x 0.01), a wall patch on each side, with a
+   kinematic p of 1000 m²/s² on the top (zmax) and T of 400 / 300 K on the ends */
+static void put(const char *dir, const char *name, const char *cls, const char *body)
+{
+    char p[PL_PATH]; pl_join(p, sizeof p, dir, name);
+    Str o; str_init(&o);
+    str_catf(&o, "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       %s;\n    object      %s;\n}\n\n%s\n", cls, pl_basename(name), body);
+    pl_write_file(p, o.s, o.len); str_free(&o);
+}
+static void cfd_case(const char *cs)
+{
+    char pm[PL_PATH], t0[PL_PATH]; pl_join(pm, sizeof pm, cs, "constant/polyMesh"); pl_join(t0, sizeof t0, cs, "1"); pl_mkdirs(pm); pl_mkdirs(t0);
+    char sys[PL_PATH]; pl_join(sys, sizeof sys, cs, "system"); pl_mkdirs(sys);
+    put(sys, "controlDict", "dictionary", "application simpleFoam;\nstartTime 0;\nendTime 1;\ndeltaT 1;\n");
+    put(pm, "points", "vectorField", "8\n(\n(0 0 0)\n(0.1 0 0)\n(0.1 0.01 0)\n(0 0.01 0)\n(0 0 0.01)\n(0.1 0 0.01)\n(0.1 0.01 0.01)\n(0 0.01 0.01)\n)\n");
+    /* outward from the cell: xmin, xmax, ymin, ymax, zmin, zmax */
+    put(pm, "faces", "faceList", "6\n(\n4(0 4 7 3)\n4(1 2 6 5)\n4(0 1 5 4)\n4(3 7 6 2)\n4(0 3 2 1)\n4(4 5 6 7)\n)\n");
+    put(pm, "owner", "labelList", "6\n(\n0\n0\n0\n0\n0\n0\n)\n");
+    put(pm, "neighbour", "labelList", "0\n(\n)\n");
+    put(pm, "boundary", "polyBoundaryMesh", "6\n(\nxmin { type wall; nFaces 1; startFace 0; }\nxmax { type wall; nFaces 1; startFace 1; }\n"
+        "ymin { type wall; nFaces 1; startFace 2; }\nymax { type wall; nFaces 1; startFace 3; }\nzmin { type wall; nFaces 1; startFace 4; }\nzmax { type wall; nFaces 1; startFace 5; }\n)\n");
+    put(t0, "p", "volScalarField", "dimensions [0 2 -2 0 0 0 0];\ninternalField uniform 0;\nboundaryField\n{\n"   /* in the boundary's order, as solvers write it */
+        "    xmin { type fixedValue; value uniform 0; }\n    xmax { type fixedValue; value uniform 0; }\n    ymin { type fixedValue; value uniform 0; }\n"
+        "    ymax { type fixedValue; value uniform 0; }\n    zmin { type fixedValue; value uniform 0; }\n    zmax { type fixedValue; value uniform 1000; }\n}\n");
+    put(t0, "T", "volScalarField", "dimensions [0 0 0 1 0 0 0];\ninternalField uniform 350;\nboundaryField\n{\n    xmin { type fixedValue; value uniform 400; }\n"
+        "    xmax { type fixedValue; value uniform 300; }\n    ymin { type zeroGradient; }\n    ymax { type zeroGradient; }\n    zmin { type zeroGradient; }\n    zmax { type zeroGradient; }\n}\n");
 }
 
 int main(int argc, char **argv)
@@ -595,6 +624,42 @@ int main(int argc, char **argv)
         /* a part that isn't a plain bar (held on a side face too) has none */
         FeStudy s; fe_study_default(&s); s.analysis = AN_STATIC; fix(&s, FX_FIXED, X0); fix(&s, FX_ROLLER, Y0); load(&s, LD_FORCE, XL, 100, DIR_MZ);
         FeHand h; CHECK(!fe_hand_check(&s, &M, NULL, &h), "hand check: none for a bar held two ways");
+    }
+    /* ---- plan B9: CFD to FEA. The top's pressure (1000 m²/s² x 1000 kg/m³ = 1 MPa) on the cantilever: q = 10 N/mm, tip q L^4 / (8 E I) */
+    {
+        char cs[PL_PATH], pj[PL_PATH], csv[PL_PATH], err[300]; pl_join(cs, sizeof cs, Dir, "cfd_case"); pl_remove_tree(cs); cfd_case(cs);
+        pl_join(pj, sizeof pj, Dir, "cfd_part"); pl_remove_tree(pj); pl_mkdirs(pj);
+        pl_join(csv, sizeof csv, pj, "cfd/pressure-1.csv");
+        FeCfdInfo in; bool ok = fe_cfd_import(cs, "p", "", "zmax", 1000, 1000, 0, csv, &in, err, sizeof err);
+        CHECK(ok && in.n == 1 && in.kinematic && fabs(in.hi - 1.0) < 1e-9 && fabs(fabs(in.force[2]) - 1000) < 1e-6 && !strcmp(in.time, "1"),
+              "CFD import: %ld sample at time %s, %.4g MPa (kinematic x 1000 kg/m3), the CFD's force %.4g N (1000)%s%s", ok ? in.n : 0, ok ? in.time : "-", ok ? in.hi : 0, ok ? in.force[2] : 0, ok ? "" : ": ", ok ? "" : err);
+        FeStudy s; fe_study_default(&s); s.analysis = AN_STATIC; pl_strlcpy(s.dir, pj, sizeof s.dir);
+        fix(&s, FX_FIXED, X0); load(&s, LD_CFD, ZH, 1, DIR_NORMAL); pl_strlcpy(s.load[0].src, "cfd/pressure-1.csv", sizeof s.load[0].src);
+        FeCfdFit fit; bool fok = fe_cfd_fit(&s, &M, false, 0, &fit);
+        CHECK(fok && fabs(fit.force[2] + 1000) < 1e-6 && fabs(fit.force[0]) < 1e-9 && fit.faces > 0 && fit.maxOff < 1e-9, "CFD fit: the picked top comes to (%.3g, %.3g, %.6g) N (0, 0, -1000), the sample %.3g mm off the surface (0), %.3g mm away at most",
+              fok ? fit.force[0] : 0, fok ? fit.force[1] : 0, fok ? fit.force[2] : 0, fok ? fit.maxOff : 0, fok ? fit.maxDist : 0);
+        FeSummary sm; fe_study_summary(&s, &M, &sm);
+        CHECK(!sm.problem[0], "CFD load: the study can run (%s)", sm.problem[0] ? sm.problem : "no problem");
+        if (run(&s, "cfd_load")) {
+            Acc a = { 0 }; a.want = tipNode; frd_blocks("cfd_load", "DISP", node_comp, &a);
+            double want = 10 * pow(LX, 4) / (8 * E * I);
+            CHECK(fabs(a.mx - want) < 0.03 * want, "CFD pressure on the cantilever: tip %.4f mm, q L^4 / 8 E I %.4f", a.mx, want);
+        }
+        /* the study saved and read again keeps its source; without the file it says what's missing */
+        fe_study_save(pj, &s); FeStudy b; fe_study_load(pj, &b);
+        CHECK(b.load[0].kind == LD_CFD && !strcmp(b.load[0].src, "cfd/pressure-1.csv") && !strcmp(b.dir, pj), "study.ini keeps the CFD load's source");
+        pl_strlcpy(b.load[0].src, "cfd/none.csv", sizeof b.load[0].src); fe_study_summary(&b, &M, &sm);
+        CHECK(strstr(sm.problem, "from CFD") != NULL, "a CFD load without its values stops the run: %s", sm.problem);
+        /* temperatures: the ends' 400 and 300 K onto the bar's ends: 350 K midway, 5 W through */
+        pl_join(csv, sizeof csv, pj, "cfd/temperature-1.csv");
+        ok = fe_cfd_import(cs, "T", "", "xmin xmax", 0, 1000, 0, csv, &in, err, sizeof err);
+        fe_study_default(&s); s.analysis = AN_HEAT; pl_strlcpy(s.dir, pj, sizeof s.dir);
+        therm(&s, TH_CFD, X0, 0, 0); pl_strlcpy(s.th[0].face[1], XL, 64); s.th[0].nf = 2; pl_strlcpy(s.th[0].src, "cfd/temperature-1.csv", sizeof s.th[0].src);
+        if (ok && run(&s, "cfd_heat")) {
+            Acc a = { 0 }; frd_last_mean("cfd_heat", "NDTEMP", &a);
+            char *inp = file_of("cfd_heat", "study.inp"); bool per = inp && strstr(inp, ", 11, 11, 400") && strstr(inp, ", 11, 11, 300"); free(inp);
+            CHECK(per && fabs(a.sum - 350) < 0.05, "CFD temperatures on the ends: each node its own *BOUNDARY, mean %.3f K (350)", a.sum);
+        } else CHECK(false, "CFD temperature import: %s", err);
     }
     femesh_free(&M);
     printf(fails ? "FAILED (%d)\n" : "all ok\n", fails);

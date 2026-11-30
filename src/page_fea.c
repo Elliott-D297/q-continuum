@@ -21,6 +21,7 @@
 #include "femeshq.h"
 #include "ccxmodel.h"
 #include "fea_int.h"
+#include "fecfd.h"
 #include "program.h"
 #include "pl_util.h"
 #include "input.h"
@@ -784,9 +785,98 @@ static float support_rows(float x, float y, float w)
 }
 
 /* ---- loads */
-static const char *const LD_TITLE[LD__N] = { "Force", "Pressure", "Gravity", "Rotation", "Bearing load", "Torque" };
-static const char *const LD_UNIT[LD__N] = { "N", "MPa", "m/s²", "rpm", "N", "N m" };
-static const char *const LD_ICON[LD__N] = { ICON_ZAP, ICON_GAUGE, ICON_ARROW_RIGHT, ICON_FAN, ICON_CIRCLE_DOT, ICON_ROTATE_CCW };
+static const char *const LD_TITLE[LD__N] = { "Force", "Pressure", "Gravity", "Rotation", "Bearing load", "Torque", "Pressure from CFD" };
+static const char *const LD_UNIT[LD__N] = { "N", "MPa", "m/s²", "rpm", "N", "N m", "x the CFD" };
+static const char *const LD_ICON[LD__N] = { ICON_ZAP, ICON_GAUGE, ICON_ARROW_RIGHT, ICON_FAN, ICON_CIRCLE_DOT, ICON_ROTATE_CCW, ICON_WIND };
+/* ---- plan B9: a CFD case's wall pressure or temperature: the case, its patches and time, brought in as samples (cfd/...) */
+static int cfd_cases(char names[][PL_PATH], int max)          /* the workspace's OpenFOAM cases with a mesh, cached 3 s */
+{
+    static char N[48][PL_PATH]; static int n; static double at = -100;
+    if (GetTime() - at > 3) {
+        at = GetTime(); n = 0;
+        char ws[PL_PATH]; pl_expand_home(ws, sizeof ws, A.set.workspace);
+        NameList l = { 0 };
+        if (pl_list_dir(ws, &l, true, false) > 0)
+            for (int i = 0; i < l.n && n < 48; i++) {
+                char p[PL_PATH], q[PL_PATH]; pl_join(p, sizeof p, ws, l.names[i]); pl_join(q, sizeof q, p, "constant/polyMesh/faces");
+                if (pl_is_file(q)) pl_strlcpy(N[n++], p, PL_PATH);
+            }
+        names_free(&l);
+    }
+    int k = n < max ? n : max;
+    for (int i = 0; i < k; i++) pl_strlcpy(names[i], N[i], PL_PATH);
+    return k;
+}
+static float cfd_rows(bool thermal, int i, float x, float y, float w)
+{
+    static struct { char cs[PL_PATH], patches[128], time[32], info[400]; double mm, rho; bool init; } C[2][FE_MAXITEM];
+    typeof(C[0][0]) *c = &C[thermal][i];
+    if (!c->init) { c->init = true; c->mm = 1000; c->rho = 0; }
+    float y0 = y;
+    bool stack = w < 430;                                       /* a narrow panel (a large UI scale): labels above their fields */
+    float lw = stack ? 0 : 150;
+    #define CFD_ROW(lab) do { if (stack) { ui_text(F_MED, 12.5f, lab, x, y, TH.text2); y += 20; } else label_row(lab, x, y, lw); } while (0)
+    char names[48][PL_PATH]; int n = cfd_cases(names, 48);
+    const char *items[49]; int sel = -1;
+    for (int k = 0; k < n; k++) { items[k] = pl_basename(names[k]); if (!strcmp(names[k], c->cs)) sel = k; }
+    CFD_ROW("CFD case");
+    if (n) { if (ui_select_ph(ui_idn(ui_id(thermal ? "fea-cfdt-case" : "fea-cfd-case"), i), (Rectangle){ x + lw, y, w - lw, 32 }, items, n, &sel, "an OpenFOAM case") && sel >= 0) pl_strlcpy(c->cs, names[sel], sizeof c->cs); }
+    else ui_text_clip(F_REG, 12.5f, "None with a mesh in the workspace: give its folder below", x + lw, y + 8, w - lw, TH.text3);
+    y += 38;
+    CFD_ROW("Or its folder");
+    ui_input(ui_idn(ui_id(thermal ? "fea-cfdt-path" : "fea-cfd-path"), i), (Rectangle){ x + lw, y, w - lw, 32 }, c->cs, sizeof c->cs, "/path/to/case", INPUT_MONO);
+    y += 38;
+    CFD_ROW("Walls (patches), time");
+    ui_input(ui_idn(ui_id(thermal ? "fea-cfdt-patch" : "fea-cfd-patch"), i), (Rectangle){ x + lw, y, (w - lw) * 0.6f - 6, 32 }, c->patches, sizeof c->patches, "every wall", INPUT_MONO);
+    ui_input(ui_idn(ui_id(thermal ? "fea-cfdt-time" : "fea-cfd-time"), i), (Rectangle){ x + lw + (w - lw) * 0.6f, y, (w - lw) * 0.4f, 32 }, c->time, sizeof c->time, "latest", INPUT_MONO);
+    y += 38;
+    if (!thermal) {
+        CFD_ROW("Fluid density (0: the case's)");
+        fnum(thermal ? "fea-cfdt-rho" : "fea-cfd-rho", i, x + lw, y, w - lw, &c->rho, "kg/m³", 0, 1e5);
+        y += 38;
+    }
+    CFD_ROW("The CFD case's length unit");
+    static const char *U[3] = { "m", "mm", "inch" };
+    int u = c->mm == 1 ? 1 : c->mm == 25.4 ? 2 : 0;
+    if (ui_segmented(ui_idn(ui_id(thermal ? "fea-cfdt-unit" : "fea-cfd-unit"), i), (Rectangle){ x + lw, y, w - lw, 32 }, U, 3, &u)) c->mm = u == 1 ? 1 : u == 2 ? 25.4 : 1000;
+    y += 40;
+    #undef CFD_ROW
+    ui_disable(!c->cs[0]);
+    float bw = ui_button_width(ICON_WIND, "Bring them in");
+    if (ui_button(ui_idn(ui_id(thermal ? "fea-cfdt-go" : "fea-cfd-go"), i), (Rectangle){ x, y, bw, 32 }, ICON_WIND, "Bring them in", BTN_SECONDARY)) {
+        char rel[96], abs[PL_PATH], err[300]; FeCfdInfo in;
+        snprintf(rel, sizeof rel, "cfd/%s-%d.csv", thermal ? "temperature" : "pressure", i + 1);
+        pl_join(abs, sizeof abs, F.proj, rel);
+        if (fe_cfd_import(c->cs, thermal ? "T" : "p", c->time, c->patches, c->rho, c->mm, 0, abs, &in, err, sizeof err)) {
+            if (thermal) pl_strlcpy(F.s.th[i].src, rel, sizeof F.s.th[i].src); else pl_strlcpy(F.s.load[i].src, rel, sizeof F.s.load[i].src);
+            char pn[200] = ""; for (int k = 0; k < in.nPatch; k++) pl_fmt_ui(pn + strlen(pn), sizeof pn - strlen(pn), "%s%s", k ? ", " : "", in.patch[k]);
+            if (thermal) pl_fmt_ui(c->info, sizeof c->info, "%ld samples of T from %s at time %s: %.4g to %.4g K", in.n, pn, in.time, in.lo, in.hi);
+            else pl_fmt_ui(c->info, sizeof c->info, "%ld samples of p from %s at time %s%s: %.4g to %.4g MPa. The CFD's own force on them (%.4g, %.4g, %.4g) N",
+                           in.n, pn, in.time, in.kinematic ? TextFormat(" (kinematic, times %.4g kg/m³)", in.rho) : "", in.lo, in.hi, in.force[0], in.force[1], in.force[2]);
+            save_study();
+            ui_toast(TOAST_OK, "Brought in %ld samples", in.n);
+        } else ui_toast(TOAST_ERR, "%s", err);
+    }
+    ui_disable(false);
+    y += 40;
+    if (c->info[0]) y += ui_text_wrap(F_REG, 12.5f, c->info, (Rectangle){ x, y, w, 60 }, 18, TH.text3, true) + 6;
+    FeCfdFit fit;
+    if (F.ok && fe_cfd_fit(&F.s, &F.m, thermal, i, &fit) && fit.faces) {
+        double L = 0; for (int k = 0; k < 3; k++) L = fmax(L, F.m.hi[k] - F.m.lo[k]);
+        bool off = fit.maxOff > 0.02 * L;                      /* a sample off the face's own surface: the geometry or the unit differs */
+        char t[400];
+        if (thermal) pl_fmt_ui(t, sizeof t, "On the %d picked faces: from %.4g to %.4g K. The CFD samples lie within %.3g mm of the faces' surface (%.3g mm apart at most)", fit.faces, fit.lo, fit.hi, fit.maxOff, fit.maxDist);
+        else pl_fmt_ui(t, sizeof t, "On the %d picked faces it comes to (%.4g, %.4g, %.4g) N. The CFD samples lie within %.3g mm of the faces' surface (%.3g mm apart at most)", fit.faces,
+                       fit.force[0], fit.force[1], fit.force[2], fit.maxOff, fit.maxDist);
+        y += ui_text_wrap(F_REG, 12.5f, t, (Rectangle){ x, y, w, 60 }, 18, off ? TH.warn : TH.text2, true) + 4;
+        if (off) y += ui_text_wrap(F_REG, 12.5f, "The part and the CFD walls don't line up: check the unit above, and that the CFD was run on this part in the same place.",
+                                   (Rectangle){ x, y, w, 60 }, 18, TH.warn, true) + 4;
+    } else if (thermal ? F.s.th[i].src[0] : F.s.load[i].src[0]) {
+        y += ui_text_wrap(F_REG, 12.5f, "Values in: now pick the faces they land on.", (Rectangle){ x, y, w, 40 }, 18, TH.text3, true) + 4;
+    }
+    return y - y0 + 6;
+}
+
 static float load_rows(float x, float y, float w)
 {
     float y0 = y;
@@ -816,6 +906,7 @@ static float load_rows(float x, float y, float w)
             for (int q = 0; q < 3; q++) if (fnum("fea-pt", i * 3 + q, x + 194 + q * ((w - 194) / 3), y, (w - 194) / 3 - 6, &d->pt[q], q == 2 ? "mm" : "", -1e9, 1e9)) save_study();
             y += 38;
         }
+        if (d->kind == LD_CFD) y += cfd_rows(false, i, x + 24, y, w - 24);
         if (d->kind == LD_GRAVITY) { y += ui_text_wrap(F_REG, 12.5f, "9.81 m/s² is Earth's; more for a part in a vehicle that accelerates or lands hard.",
                                                        (Rectangle){ x + 24, y, w - 24, 40 }, 18, TH.text3, true) + 8; continue; }
         if (d->kind == LD_ROTATION) continue;
@@ -828,9 +919,9 @@ static float load_rows(float x, float y, float w)
     }
     if (F.s.nLoad < FE_MAXITEM) {
         float bx = x;
-        static const int ADD[] = { LD_FORCE, LD_PRESSURE, LD_GRAVITY, LD_ROTATION, LD_BEARING, LD_TORQUE };
-        static const double DEF[] = { 100, 1, 9.81, 3000, 1000, 10 };
-        for (int k = 0; k < 6; k++) {
+        static const int ADD[] = { LD_FORCE, LD_PRESSURE, LD_GRAVITY, LD_ROTATION, LD_BEARING, LD_TORQUE, LD_CFD };
+        static const double DEF[] = { 100, 1, 9.81, 3000, 1000, 10, 1 };
+        for (int k = 0; k < 7; k++) {
             float bw = ui_button_width(ICON_PLUS, LD_TITLE[ADD[k]]);
             if (bx + bw > x + w) { bx = x; y += 38; }
             if (ui_button(ui_idn(ui_id("fea-addload"), k), (Rectangle){ bx, y, bw, 32 }, ICON_PLUS, LD_TITLE[ADD[k]], BTN_SECONDARY)) {
@@ -845,7 +936,7 @@ static float load_rows(float x, float y, float w)
 }
 
 /* ---- thermal conditions */
-static const char *const TH_TITLE[TH__N] = { "Temperature", "Heat flux in", "Convection", "Radiation", "Heat made inside" };
+static const char *const TH_TITLE[TH__N] = { "Temperature", "Heat flux in", "Convection", "Radiation", "Heat made inside", "Temperature from CFD" };
 static float thermal_rows(float x, float y, float w)
 {
     float y0 = y;
@@ -868,16 +959,18 @@ static float thermal_rows(float x, float y, float w)
             if (fnum("fea-thv", i, x + 24, y, (w - 24) / 2 - 4, &t->value, "emissivity", 0, 1)) save_study();
             if (fnum("fea-tha", i, x + 24 + (w - 24) / 2, y, (w - 24) / 2, &t->value2, "K round", 0, 1e5)) save_study();
             break;
+        case TH_CFD: y -= 38; break;
         default: if (fnum("fea-thv", i, x + 24, y, 200, &t->value, "W in all", -1e12, 1e12)) save_study(); break;
         }
         y += 38;
+        if (t->kind == TH_CFD) y += cfd_rows(true, i, x + 24, y, w - 24);
         if (t->kind == TH_CONVECT) y += ui_text_wrap(F_REG, 12.5f, "Still air 5 to 25, a fan 25 to 250, water 500 to 10 000 W/(m² K).", (Rectangle){ x + 24, y, w - 24, 40 }, 18, TH.text3, true) + 6;
         if (faces) y += faces_line(x + 24, y, w - 24, t->face, t->nf) + 14;
         else y += 8;
     }
     if (F.s.nTh < FE_MAXITEM) {
         float bx = x;
-        static const double DEF[TH__N] = { 373.15, 10000, 20, 0.9, 10 };
+        static const double DEF[TH__N] = { 373.15, 10000, 20, 0.9, 10, 0 };
         for (int k = 0; k < TH__N; k++) {
             float bw = ui_button_width(ICON_PLUS, TH_TITLE[k]);
             if (bx + bw > x + w) { bx = x; y += 38; }

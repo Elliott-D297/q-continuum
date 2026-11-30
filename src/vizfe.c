@@ -128,6 +128,7 @@ bool vz_mesh_fe(VzMesh *m, const FeMesh *fm)
 bool vz_field_nodal(VzField *f, const VzMesh *m, const float *v, int nc, const char *name, const char *unit)
 {
     memset(f, 0, sizeof *f);
+    if (nc < 1 || nc > 3) return false;                         /* a scalar or a vector */
     f->nc = nc;
     snprintf(f->name, sizeof f->name, "%s", name);
     snprintf(f->dims, sizeof f->dims, "%s", unit && *unit ? unit : "-");

@@ -36,6 +36,7 @@ enum { LD_FORCE = 0, LD_PRESSURE,          /* N over the faces (normal or an axi
        LD_ROTATION,                        /* spinning: value rpm about the axis dir through point pt (no faces) */
        LD_BEARING,                         /* a pin or shaft pushing on a hole: total N along dir, cosine-spread */
        LD_TORQUE,                          /* a twist about a cylindrical face's axis: N m                      */
+       LD_CFD,                             /* plan B9: a CFD case's wall pressure (src: its samples), value a multiplier */
        LD__N };
 enum { DIR_NORMAL = 0, DIR_PX, DIR_PY, DIR_PZ, DIR_MX, DIR_MY, DIR_MZ, DIR__N };   /* normal: pushing into the face */
 /* thermal conditions */
@@ -44,13 +45,14 @@ enum { TH_TEMP = 0,                        /* faces held at T (K)               
        TH_CONVECT,                         /* convection to surroundings: h W/(m² K), Ta K                      */
        TH_RADIATE,                         /* radiation to surroundings: emissivity, Ta K                       */
        TH_HEATGEN,                         /* heat made inside the part, W in all (no faces)                    */
+       TH_CFD,                             /* plan B9: a CFD case's wall temperature (src: its samples), per node */
        TH__N };
 /* how a dynamic load goes in time */
 enum { AMP_STEP = 0, AMP_RAMP, AMP_PULSE, AMP__N };
 
 typedef struct { int kind; int nf; char face[FE_MAXFACES][64]; double value; int dir; } FeFixture;   /* value: FX_DISP mm */
-typedef struct { int kind; int nf; char face[FE_MAXFACES][64]; double value; int dir; double pt[3]; } FeLoad;
-typedef struct { int kind; int nf; char face[FE_MAXFACES][64]; double value, value2; } FeThermal;  /* value2: Ta */
+typedef struct { int kind; int nf; char face[FE_MAXFACES][64]; double value; int dir; double pt[3]; char src[96]; } FeLoad;   /* src: LD_CFD's samples (cfd/...) */
+typedef struct { int kind; int nf; char face[FE_MAXFACES][64]; double value, value2; char src[96]; } FeThermal;  /* value2: Ta; src: TH_CFD's samples */
 /* plan B3: finer elements on picked faces (a fillet, a hole, a thin wall), size mm */
 #define FE_MAXREF 8
 typedef struct { int nf; char face[FE_MAXFACES][64]; double size; } FeRefine;
@@ -93,6 +95,7 @@ typedef struct {
     FeLoad    load[FE_MAXITEM];
     FeThermal th[FE_MAXITEM];
     FeRunCtl  run;
+    char      dir[512];        /* the project folder it was read from (not saved): where src files are */
 } FeStudy;
 
 extern const char *const FE_AN_NAME[AN__N], *const FE_AN_WORD[AN__N];
@@ -139,4 +142,8 @@ void fe_preflight(const FeStudy *s, const FeMesh *m, double memFreeMB, FePreflig
 /* the refinement for the next mesh: refine.txt in proj, a line per point of the picked faces of the mesh now (x y z size,
    mm), and the CAD faces by name ("Face 3 = 1.5") for a CAD part; false when there is none (the file removed) */
 bool fe_refine_write(const FeStudy *s, const FeMesh *m, const char *proj);
+/* plan B9: how a CFD load or temperature lands on the part: the samples, the farthest a picked face (or node) is from its
+   nearest sample (mm), and for a pressure the force it comes to on the faces (N); false when the samples can't be read */
+typedef struct { long samples; double maxDist, meanDist, maxOff, force[3], lo, hi; int faces; } FeCfdFit;   /* maxOff: farthest a sample is off its face's surface (along its normal), mm */
+bool fe_cfd_fit(const FeStudy *s, const FeMesh *m, bool thermal, int i, FeCfdFit *out);
 #endif

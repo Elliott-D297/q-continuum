@@ -7,14 +7,15 @@
 #include <strings.h>
 #include "festudy.h"
 #include "ccxmodel.h"
+#include "fecfd.h"
 #include "pl_util.h"
 
 const char *const FE_AN_NAME[AN__N] = { "Static stress", "Nonlinear (large deflection, yielding)", "Natural frequencies", "Buckling",
                                         "Heat conduction", "Thermal stress", "Dynamic response (in time)", "Frequency response (harmonic)" };
 const char *const FE_AN_WORD[AN__N] = { "static", "nonlinear", "frequency", "buckling", "heat", "thermalstress", "dynamic", "harmonic" };
 const char *const FE_FX_NAME[FX__N] = { "fixed", "x", "y", "z", "roller", "pin", "displacement" };
-const char *const FE_LD_NAME[LD__N] = { "force", "pressure", "gravity", "rotation", "bearing", "torque" };
-const char *const FE_TH_NAME[TH__N] = { "temperature", "flux", "convection", "radiation", "heatgen" };
+const char *const FE_LD_NAME[LD__N] = { "force", "pressure", "gravity", "rotation", "bearing", "torque", "cfdpressure" };
+const char *const FE_TH_NAME[TH__N] = { "temperature", "flux", "convection", "radiation", "heatgen", "cfdtemperature" };
 const char *const FE_DIR_NAME[DIR__N] = { "normal", "+x", "+y", "+z", "-x", "-y", "-z" };
 const char *const FE_AMP_NAME[AMP__N] = { "step", "ramp", "pulse" };
 const char *const FE_SOL_WORD[SOL__N] = { "auto", "spooles", "pardiso", "pastix", "iterative-scaling", "iterative-cholesky" };
@@ -103,6 +104,7 @@ static int name_index(const char *const *names, int n, const char *v) { for (int
 bool fe_study_load(const char *proj, FeStudy *s)
 {
     fe_study_default(s);
+    snprintf(s->dir, sizeof s->dir, "%s", proj);
     char p[PL_PATH]; pl_join(p, sizeof p, proj, "study.ini");
     char *t = pl_read_file(p, NULL);
     if (!t) return false;
@@ -164,12 +166,14 @@ bool fe_study_load(const char *proj, FeStudy *s)
             else if (!strcmp(k, "value")) ld->value = d;
             else if (!strcmp(k, "dir")) { int i = name_index(FE_DIR_NAME, DIR__N, v); ld->dir = i < 0 ? DIR_NORMAL : i; }
             else if (!strcmp(k, "point")) sscanf(v, "%lf %lf %lf", &ld->pt[0], &ld->pt[1], &ld->pt[2]);
+            else if (!strcmp(k, "source")) snprintf(ld->src, sizeof ld->src, "%s", v);
         } else if (sec == S_TH) {
             FeThermal *th = &s->th[s->nTh - 1];
             if (!strcmp(k, "kind")) { int i = name_index(FE_TH_NAME, TH__N, v); th->kind = i < 0 ? TH_TEMP : i; }
             else if (!strcmp(k, "faces")) th->nf = faces_parse(v, th->face, FE_MAXFACES);
             else if (!strcmp(k, "value")) th->value = d;
             else if (!strcmp(k, "ambient")) th->value2 = d;
+            else if (!strcmp(k, "source")) snprintf(th->src, sizeof th->src, "%s", v);
         } else if (sec == S_RUN) {
             FeRunCtl *r = &s->run;
             if (!strcmp(k, "fixed")) r->fixed = atoi(v) != 0;
@@ -219,11 +223,14 @@ bool fe_study_save(const char *proj, const FeStudy *s)
         const FeLoad *d = &s->load[i];
         str_catf(&o, "\n[load]\nkind = %s\nvalue = %.9g\ndir = %s\n", FE_LD_NAME[d->kind], d->value, FE_DIR_NAME[d->dir]);
         if (d->kind == LD_ROTATION) str_catf(&o, "point = %.9g %.9g %.9g\n", d->pt[0], d->pt[1], d->pt[2]);
+        if (d->src[0]) str_catf(&o, "source = %s\n", d->src);
         str_cat(&o, "faces = "); faces_cat(&o, d->face, d->nf);
     }
     for (int i = 0; i < s->nTh; i++) {
         const FeThermal *t = &s->th[i];
-        str_catf(&o, "\n[thermal]\nkind = %s\nvalue = %.9g\nambient = %.9g\nfaces = ", FE_TH_NAME[t->kind], t->value, t->value2);
+        str_catf(&o, "\n[thermal]\nkind = %s\nvalue = %.9g\nambient = %.9g\n", FE_TH_NAME[t->kind], t->value, t->value2);
+        if (t->src[0]) str_catf(&o, "source = %s\n", t->src);
+        str_cat(&o, "faces = ");
         faces_cat(&o, t->face, t->nf);
     }
     for (int i = 0; i < s->nRef; i++) { str_catf(&o, "\n[refine]\nsize = %.9g\nfaces = ", s->ref[i].size); faces_cat(&o, s->ref[i].face, s->ref[i].nf); }
@@ -435,6 +442,20 @@ static double *loads_of(const FeStudy *s, const FeMesh *m, int *unknown)
             }
             continue;
         }
+        if (d->kind == LD_CFD) {                                       /* plan B9: each face the nearest sample's pressure */
+            char cp[PL_PATH]; pl_join(cp, sizeof cp, s->dir, d->src);
+            const FeCloud *cl = d->src[0] ? fe_cloud_get(cp) : NULL;
+            if (!cl) continue;
+            for (int f = 0; f < m->nf; f++) {
+                if (!in[m->fg[f]]) continue;
+                double n[3], x[3], t[3]; femesh_face_area(m, f, n); face_centre(m, f, x);
+                double p = fe_cloud_nearest(cl, x, NULL) * (d->value != 0 ? d->value : 1);
+                if (isnan(p)) continue;
+                for (int q = 0; q < 3; q++) t[q] = -p * n[q];
+                face_load(m, f, t, F);
+            }
+            continue;
+        }
         if (d->kind == LD_TORQUE) {
             /* tangential traction T r / J about the faces' cylinder axis (the first face's group) */
             int g0 = -1; for (int g = 0; g < m->ng && g0 < 0; g++) if (in[g]) g0 = g;
@@ -528,7 +549,7 @@ void fe_study_summary(const FeStudy *s, const FeMesh *m, FeSummary *o)
         const FeThermal *t = &s->th[i];
         if (t->kind == TH_HEATGEN) { heatIn++; continue; }
         if (nodes_of(m, (char (*)[64])t->face, t->nf, flag, &o->unknownFaces) <= 0) continue;
-        if (t->kind == TH_TEMP || t->kind == TH_CONVECT || t->kind == TH_RADIATE) temps++;
+        if (t->kind == TH_TEMP || t->kind == TH_CONVECT || t->kind == TH_RADIATE || t->kind == TH_CFD) temps++;
         if (t->kind == TH_FLUX) heatIn++;
     }
     free(F); free(flag); free(any);
@@ -551,6 +572,21 @@ void fe_study_summary(const FeStudy *s, const FeMesh *m, FeSummary *o)
         snprintf(o->problem, sizeof o->problem, "No heat goes in or out: add a temperature, a heat flux or heat made inside");
     else if (s->analysis == AN_HARMONIC && !(s->fHi > s->fLo && s->fLo >= 0))
         snprintf(o->problem, sizeof o->problem, "Give the frequency range: from a lower to a higher frequency (Hz)");
+    /* plan B9: a CFD condition needs its samples (said before "no load": without them it is the reason there is none) */
+    bool nothing = !o->problem[0] || !strncmp(o->problem, "No load", 7) || !strncmp(o->problem, "Nothing sets", 12) || !strncmp(o->problem, "No heat", 7);
+    if (nothing) {
+        char was[400]; pl_strlcpy(was, o->problem, sizeof was); o->problem[0] = 0;
+        for (int pass = 0; pass < 2 && !o->problem[0]; pass++)
+            for (int i = 0; i < (pass ? s->nTh : s->nLoad) && !o->problem[0]; i++) {
+                bool cfd = pass ? s->th[i].kind == TH_CFD && fe_an_thermal(s->analysis) : s->load[i].kind == LD_CFD && fe_an_mechanical(s->analysis);
+                if (!cfd) continue;
+                const char *src = pass ? s->th[i].src : s->load[i].src;
+                char cp[PL_PATH]; pl_join(cp, sizeof cp, s->dir, src);
+                if (!src[0] || !fe_cloud_get(cp)) snprintf(o->problem, sizeof o->problem, "%s from CFD %d has no values yet: pick the CFD case and Bring them in",
+                                                          pass ? "Temperature" : "Pressure", i + 1);
+            }
+        if (!o->problem[0]) pl_strlcpy(o->problem, was, sizeof o->problem);
+    }
 }
 
 /* ---------------------------------------------------------------------------------------------------- writing */
@@ -658,6 +694,18 @@ static void thermal(Wr *w, Str *step, double volume)
         }
         if (t->kind == TH_TEMP) {
             if (nodes_of(m, (char (*)[64])t->face, t->nf, w->flag, NULL) > 0) str_catf(step, "*BOUNDARY\nTH%d, 11, 11, %.9g\n", i + 1, t->value);
+            continue;
+        }
+        if (t->kind == TH_CFD) {                                       /* plan B9: each node the nearest sample's temperature */
+            char cp[PL_PATH]; pl_join(cp, sizeof cp, s->dir, t->src);
+            const FeCloud *cl = t->src[0] ? fe_cloud_get(cp) : NULL;
+            if (!cl || nodes_of(m, (char (*)[64])t->face, t->nf, w->flag, NULL) <= 0) continue;
+            str_cat(step, "*BOUNDARY\n");
+            for (int v = 0; v < m->n; v++) {
+                if (!w->flag[v]) continue;
+                double T = fe_cloud_nearest(cl, &m->x[3 * v], NULL);
+                if (!isnan(T)) str_catf(step, "%d, 11, 11, %.9g\n", m->id[v], T);
+            }
             continue;
         }
         groups_of(m, (char (*)[64])t->face, t->nf, in, NULL);
@@ -1045,4 +1093,37 @@ void fe_preflight(const FeStudy *s, const FeMesh *m, double memFreeMB, FePreflig
     double dof = 3.0 * m->n, mb = 124 * pow(dof / 27678, 1.33);
     if (memFreeMB > 0 && mb > 0.9 * memFreeMB)
         pf_add(o, mb > 2 * memFreeMB ? 2 : 1, PF_FINER, "Solving may need up to %.0f MB and %.0f MB is free: use a coarser mesh, or close other programs.", mb, memFreeMB);
+}
+
+/* ---------------------------------------------------------------------------------------------------- plan B9: CFD fit */
+bool fe_cfd_fit(const FeStudy *s, const FeMesh *m, bool thermal, int i, FeCfdFit *out)
+{
+    memset(out, 0, sizeof *out);
+    const char *src = thermal ? s->th[i].src : s->load[i].src;
+    char (*faces)[64] = thermal ? (char (*)[64])s->th[i].face : (char (*)[64])s->load[i].face;
+    int nf = thermal ? s->th[i].nf : s->load[i].nf;
+    double mult = !thermal && s->load[i].value != 0 ? s->load[i].value : 1;
+    char cp[PL_PATH]; pl_join(cp, sizeof cp, s->dir, src);
+    const FeCloud *cl = src[0] ? fe_cloud_get(cp) : NULL;
+    if (!cl) return false;
+    out->samples = cl->n; out->lo = 1e300; out->hi = -1e300;
+    for (long k = 0; k < cl->n; k++) { out->lo = fmin(out->lo, cl->v[k]); out->hi = fmax(out->hi, cl->v[k]); }
+    char *in = malloc((size_t)m->ng + 1);
+    if (!in) return false;
+    groups_of(m, faces, nf, in, NULL);
+    double sum = 0;
+    for (int f = 0; f < m->nf; f++) {
+        if (!in[m->fg[f]]) continue;
+        double n[3], x[3], A = femesh_face_area(m, f, n), dd; face_centre(m, f, x);
+        double v = fe_cloud_nearest(cl, x, &dd);
+        if (isnan(v)) continue;
+        long k = fe_cloud_nearest_i(cl, x);
+        double off = k >= 0 ? fabs((cl->x[3 * k] - x[0]) * n[0] + (cl->x[3 * k + 1] - x[1]) * n[1] + (cl->x[3 * k + 2] - x[2]) * n[2]) : 0;
+        out->maxOff = fmax(out->maxOff, off);
+        out->faces++; sum += dd; out->maxDist = fmax(out->maxDist, dd);
+        if (!thermal) for (int q = 0; q < 3; q++) out->force[q] += -v * mult * n[q] * A;    /* MPa mm² = N */
+    }
+    out->meanDist = out->faces ? sum / out->faces : 0;
+    free(in);
+    return true;
 }

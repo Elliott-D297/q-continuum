@@ -86,6 +86,23 @@ its own: a **load** sweep (every load times each factor), a **material** sweep, 
 meshed again in SALOME). The table and chart compare them; a size sweep gives the Grid Convergence Index (Celik et al.
 2008) on the answer chosen. A peak stress that keeps rising as the elements shrink is a singularity, and the page says so.
 
+## From a CFD case (one-way CFD to FEA)
+
+**Loads > Pressure from CFD** and **Heat > Temperature from CFD** bring an OpenFOAM case's wall pressure or temperature onto
+the part. Pick the case (the workspace's cases with a mesh are listed, or give its folder), the walls (patch names; empty
+for every wall patch) and the time (empty for the latest), the fluid's density for an incompressible solver's kinematic
+`p` (0 takes the case's Physics > Setup density, else 1.204 kg/m³) and the case's length unit, then **Bring them in**. The
+patch faces' values are sampled once into the study (`cfd/pressure-1.csv`: x y z in mm and the gauge pressure in MPa, or
+the temperature in K), so the study runs again, and from the command line, without the CFD case. Pick the faces they land
+on: each takes the value of the nearest sample, a pressure as a traction on the face and a temperature as each node's own
+held temperature. Setup shows the force the pressure comes to on the picked faces (the case's own sum of p n A over the
+walls is shown beside it to compare) and how far the samples lie off the faces' surface; more than 2 % of the part's size
+means the geometry or the unit doesn't match. The multiplier scales the pressure (a load factor).
+
+Checked by `test_fea_an` on a one-cell case the size of the bar: 1000 m²/s² kinematic at 1000 kg/m³ = 1 MPa on the top
+wall becomes 1000 N on the bar's top face (the case's own force 1000 N), and the cantilever's tip moves 0.7119 mm against
+q L⁴ / (8 E I) = 0.7143 mm (q = 10 N/mm); its ends' 400 and 300 K give 350.000 K on average.
+
 ## The command line
 
 ```

@@ -70,6 +70,7 @@ static int group_at(const FeMesh *m, int axis, double v)
 
 int main(int argc, char **argv)
 {
+    setenv("CCX_NPROC_EQUATION_SOLVER", "1", 1);   /* SPOOLES on one thread: threaded, this ccx solves wrongly now and then */
     if (argc == 4 && !strcmp(argv[1], "part")) {   /* a mesh fea_mesh.py made of the 100 mm beam: fixed at x = 0, 100 N down at x = 100 */
         FeMesh pm; char e2[300];
         if (!femesh_load(argv[2], &pm, e2, sizeof e2)) { printf("FAIL  %s\n", e2); return 1; }

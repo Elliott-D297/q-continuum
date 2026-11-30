@@ -703,7 +703,9 @@ int prog_run_steps(int prog, const char *dir, const char *input, int procs, bool
     case PROG_CALCULIX: {
         char job[128]; stem_of(input, job, sizeof job);
         char qj[200]; pl_shell_quote(qj, sizeof qj, job);
-        snprintf(body, sizeof body, "export OMP_NUM_THREADS=%d\n%s\n%s -i %s", procs, echo_of("ccx -i %s   (%d thread%s)", job, procs,
+        /* SPOOLES on one thread: Ubuntu's ccx 2.21 solves wrongly now and then with it threaded (2 in 40 static runs, 2026-11-30); the
+           stiffness and stresses still use the threads */
+        snprintf(body, sizeof body, "export OMP_NUM_THREADS=%d\nexport CCX_NPROC_EQUATION_SOLVER=${CCX_NPROC_EQUATION_SOLVER:-1}\n%s\n%s -i %s", procs, echo_of("ccx -i %s   (%d thread%s)", job, procs,
                  procs == 1 ? "" : "s"), qe, qj);
         break;
     }

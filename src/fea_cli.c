@@ -54,7 +54,7 @@ int fea_cli_main(int argc, char **argv)
     char ln[96], lp[PL_PATH], qp[PL_PATH + 8], ql[PL_PATH + 8], cmd[PL_PATH * 3];
     prog_log_name(PROG_CALCULIX, "study.inp", ln, sizeof ln); pl_join(lp, sizeof lp, proj, ln);
     pl_shell_quote(qp, sizeof qp, proj); pl_shell_quote(ql, sizeof ql, lp);
-    snprintf(cmd, sizeof cmd, "cd %s && OMP_NUM_THREADS=%d ccx -i study > %s 2>&1", qp, threads, ql);
+    snprintf(cmd, sizeof cmd, "cd %s && OMP_NUM_THREADS=%d CCX_NPROC_EQUATION_SOLVER=${CCX_NPROC_EQUATION_SOLVER:-1} ccx -i study > %s 2>&1", qp, threads, ql);   /* SPOOLES on one thread: see program.c */
     printf("== ccx -i study (%d thread%s)\n", threads, threads == 1 ? "" : "s"); fflush(stdout);
     int rc = system(cmd);
     char *log = pl_read_file(lp, NULL);

@@ -180,8 +180,9 @@ float fea_runctl_panel(const char *proj, float x, float y, float w, bool locked)
                  : "SPOOLES: direct and exact, and the only direct solver this ccx was built with (no PARDISO or PaStiX). It gains little past "
                    "4 threads.";
         y += note(d, x, y, w);
-        if (fe_an_eigen(an)) y += note("On several threads the eigensolver can now and then return a spurious mode (found here on 4 threads, "
-                                       "1 run in 4). 1 thread is always the same.", x, y, w);
+        y += note("The threads speed up building the stiffness and the stresses; SPOOLES itself runs on one, because this ccx's threaded "
+                  "SPOOLES now and then returns a wrong answer (2 static runs in 40 here, and spurious modes before). Set "
+                  "CCX_NPROC_EQUATION_SOLVER to risk it.", x, y, w);
     }
     if (fe_an_incremental(s) || an == AN_DYNAMIC) {               /* ---- results written */
         y += sub_head("Results", x, y);
@@ -733,6 +734,7 @@ bool fea_export_runsh(const char *proj, char *err, int ecap)
         "if command -v q-continuum >/dev/null 2>&1; then exec q-continuum fea . \"$@\"; fi\n"
         "# No Q-Continuum here: CalculiX on the deck as Q-Continuum last wrote it (study.inp, study_mesh.inp)\n"
         "export OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}\n"
+        "export CCX_NPROC_EQUATION_SOLVER=${CCX_NPROC_EQUATION_SOLVER:-1}   # SPOOLES threaded solves wrongly now and then in this ccx\n"
         "exec ccx -i study\n";
     char p[PL_PATH]; pl_join(p, sizeof p, proj, "run.sh");
     if (!pl_write_file(p, sh, strlen(sh))) { snprintf(err, (size_t)ecap, "Could not write run.sh in the project folder"); return false; }

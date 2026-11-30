@@ -420,6 +420,32 @@ static void toggle_face(int g)
     if (*nf < FE_MAXFACES) { pl_strlcpy(fc[(*nf)++], F.m.gname[g], 64); save_study(); }
 }
 
+/* while an item picks faces: every face by name, a click adding or removing it (a face the view hides: the far end, inside) */
+static float face_chips(int act, float x, float y, float w)
+{
+    if (F.active != act || !F.ok || F.m.ng < 1) return 0;
+    int *nf; char (*fc)[64] = active_faces(&nf);
+    if (!fc) return 0;
+    float y0 = y, cx = x;
+    ui_text(F_REG, 12, "Or by name:", x, y + 5, TH.text3);
+    cx += ui_text_w(F_REG, 12, "Or by name:") + 8;
+    for (int g = 0; g < F.m.ng && g < 200; g++) {
+        bool on = false; for (int j = 0; j < *nf; j++) if (!strcasecmp(fc[j], F.m.gname[g])) on = true;
+        float bw = ui_text_w(F_MED, 12, F.m.gname[g]) + 20;
+        if (cx + bw > x + w) { cx = x; y += 28; }
+        Rectangle r = { cx, y, bw, 24 };
+        bool hov = ui_hovered(r);
+        if (hov) { ui_cursor(MOUSE_CURSOR_POINTING_HAND); if (F.hoverG != g) { F.hoverG = g; F.dirty = true; } }
+        ui_rect(r, 12, on ? ui_alpha(TH.accent, 0.85f) : hov ? TH.hover : BLANK);
+        if (!on) ui_rect_lines(r, 12, 1, TH.line);
+        ui_text(F_MED, 12, F.m.gname[g], cx + 10, y + 4, on ? TH.textOnAccent : TH.text2);
+        ui_register(ui_idn(ui_id("fea-chip"), g), r, F.m.gname[g]);
+        if (ui_clicked(r)) { toggle_face(g); F.dirty = true; }
+        cx += bw + 6;
+    }
+    return y + 32 - y0;
+}
+
 /* the view: turned by dragging, zoomed by the wheel; a click (not a drag) picks a face for the active item */
 static void view(Rectangle v, bool picking)
 {
@@ -775,7 +801,8 @@ static float support_rows(float x, float y, float w)
             else if (fx->kind == FX_PIN && g >= 0) { char t[160]; pl_fmt_ui(t, sizeof t, "Round face: radius %.4g mm, axis (%.2f, %.2f, %.2f)", R, ax[0], ax[1], ax[2]);
                 ui_text_clip(F_REG, 12.5f, t, x + 24, y, w - 24, TH.text3); y += 20; }
         }
-        y += faces_line(x + 24, y, w - 24, fx->face, fx->nf) + 14;
+        y += faces_line(x + 24, y, w - 24, fx->face, fx->nf) + 6;
+        y += face_chips(i, x + 24, y, w - 24) + 8;
     }
     if (F.s.nFix < FE_MAXITEM && ui_button(ui_id("fea-addfix"), (Rectangle){ x, y, ui_button_width(ICON_PLUS, "Support"), 32 }, ICON_PLUS, "Support", BTN_SECONDARY)) {
         FeFixture *fx = &F.s.fix[F.s.nFix++]; memset(fx, 0, sizeof *fx);
@@ -915,7 +942,8 @@ static float load_rows(float x, float y, float w)
             if (g >= 0 && !fe_cylinder(&F.m, g, ax, c, &R))
                 y += ui_text_wrap(F_REG, 12.5f, "This load needs a round face (a hole or a shaft): this one isn't", (Rectangle){ x + 24, y, w - 24, 40 }, 18, TH.warn, true) + 4;
         }
-        y += faces_line(x + 24, y, w - 24, d->face, d->nf) + 14;
+        y += faces_line(x + 24, y, w - 24, d->face, d->nf) + 6;
+        y += face_chips(100 + i, x + 24, y, w - 24) + 8;
     }
     if (F.s.nLoad < FE_MAXITEM) {
         float bx = x;
@@ -965,7 +993,7 @@ static float thermal_rows(float x, float y, float w)
         y += 38;
         if (t->kind == TH_CFD) y += cfd_rows(true, i, x + 24, y, w - 24);
         if (t->kind == TH_CONVECT) y += ui_text_wrap(F_REG, 12.5f, "Still air 5 to 25, a fan 25 to 250, water 500 to 10 000 W/(m² K).", (Rectangle){ x + 24, y, w - 24, 40 }, 18, TH.text3, true) + 6;
-        if (faces) y += faces_line(x + 24, y, w - 24, t->face, t->nf) + 14;
+        if (faces) { y += faces_line(x + 24, y, w - 24, t->face, t->nf) + 6; y += face_chips(200 + i, x + 24, y, w - 24) + 8; }
         else y += 8;
     }
     if (F.s.nTh < FE_MAXITEM) {
@@ -1008,7 +1036,8 @@ static float mesh_rows(float x, float y, float w)
         if (fnum("fea-refsz", i, x + 24, y, 160, &rf->size, "mm", 1e-6, 1e6)) save_study();
         ui_text_clip(F_REG, 12.5f, "Mesh again to use it", x + 194, y + 9, w - 194, TH.text3);
         y += 38;
-        y += faces_line(x + 24, y, w - 24, rf->face, rf->nf) + 12;
+        y += faces_line(x + 24, y, w - 24, rf->face, rf->nf) + 6;
+        y += face_chips(300 + i, x + 24, y, w - 24) + 6;
     }
     if (F.s.nRef < FE_MAXREF && F.ok) {
         float bw = ui_button_width(ICON_PLUS, "Finer on faces");

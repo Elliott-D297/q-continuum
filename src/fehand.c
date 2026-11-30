@@ -60,12 +60,41 @@ bool fe_hand_check(const FeStudy *s, const FeMesh *m, const FeReport *r, FeHand 
     if (s->analysis == AN_STATIC || s->analysis == AN_BUCKLE) {
         if (s->nLoad != 1 || s->load[0].kind != LD_FORCE) return false;
         int le = end_of(m, (char (*)[64])s->load[0].face, s->load[0].nf, ax, tol);
-        if (!le || le == fixEnd) return false;
-        int g = group_of(m, s->load[0].face[0]);
+        int g = s->load[0].nf == 1 ? group_of(m, s->load[0].face[0]) : -1;
+        if (g < 0) return false;
+        /* or the load spread along a whole side face (the length times a side, flat, square to the bar) */
+        bool side = false;
+        if (!le && s->analysis == AN_STATIC && m->gplanar[g] && fabs(m->gnorm[3 * g + ax]) < 1e-3)
+            for (int k = 0; k < 3; k++) if (k != ax && fabs(m->gnorm[3 * g + k]) > 0.999 && fabs(m->garea[g] - L * ext[3 - ax - k]) < 0.01 * L * ext[3 - ax - k]) side = true;
+        if ((!le && !side) || (le && le == fixEnd)) return false;
         double d[3]; dir_of(s->load[0].dir, &m->gnorm[3 * g], d);
         double F = s->load[0].value;
         int ld = fabs(d[ax]) > 0.999 ? ax : fabs(d[a1]) > 0.999 ? a1 : fabs(d[a2]) > 0.999 ? a2 : -1;
-        if (ld < 0) return false;
+        if (ld < 0 || (side && ld == ax)) return false;
+        if (side) {                                                               /* a cantilever under a load spread along it */
+            double tt = ext[ld], w = A / tt, I = w * tt * tt * tt / 12, q = F / L;
+            snprintf(h->title, sizeof h->title, "Cantilever under a spread load: tip deflection");
+            wk_init(&h->wk, "A cantilever's tip deflection under a uniform load (Euler-Bernoulli)");
+            wk_given(&h->wk, "F", F, "N", "the load, spread evenly along the bar");
+            wk_given(&h->wk, "L", L, "mm", "the length");
+            snprintf(t, sizeof t, "the depth along %c, the way it bends", AX[ld]); wk_given(&h->wk, "h", tt, "mm", t);
+            wk_given(&h->wk, "b", w, "mm", "the width");
+            wk_given(&h->wk, "E", E, "MPa", "[[youngs-modulus|Young's modulus]]");
+            wk_eq(&h->wk, "q = F / L", "the load per length");
+            wk_eq(&h->wk, "I = b h³ / 12", "the second moment of area of the rectangle");
+            wk_eq(&h->wk, "δ = q L⁴ / (8 E I)", "the tip deflection of a cantilever under a uniform load");
+            wk_eq(&h->wk, "σ = q L² (h/2) / (2 I)", "the bending stress at the root");
+            wk_step(&h->wk, "q = %.4g / %.4g = %.5g N/mm;  I = %.4g × %.4g³ / 12 = %.5g mm⁴", F, L, q, w, tt, I);
+            h->hand = q * L * L * L * L / (8 * E * I);
+            wk_step(&h->wk, "δ = %.5g × %.4g⁴ / (8 × %.4g × %.5g) = %.5g mm", q, L, E, I, h->hand);
+            wk_result(&h->wk, "δ", h->hand, "mm", "the tip deflection");
+            wk_result(&h->wk, "σ", q * L * L * tt / 4 / I, "MPa", "the root's bending stress");
+            if (r && r->hasU) h->fe = r->uMax;
+            snprintf(h->why, sizeof h->why, "Beam theory leaves out shear and the root's local stiffening: CalculiX lands within a few per cent of it for a bar %.0f times longer than deep.", L / tt);
+            snprintf(h->unit, sizeof h->unit, "mm");
+            h->ok = true;
+            return true;
+        }
         if (s->analysis == AN_STATIC && ld != ax) {                               /* a cantilever loaded across */
             double tt = ext[ld], w = A / tt, I = w * tt * tt * tt / 12;
             snprintf(h->title, sizeof h->title, "Cantilever: tip deflection");

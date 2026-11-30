@@ -103,6 +103,13 @@ bool fe_sweep_create(const char *proj, int kind, char vals[][64], int n, FeSweep
             if (pl_is_file(kp)) copy_file(kp, kt);
             else { char key[400]; snprintf(key, sizeof key, "size %g order %d scale %g part %s refine %d\n", v.size, v.order, v.scale, v.part, v.nRef); pl_write_file(kt, key, strlen(key)); }
         }
+        char cd[PL_PATH]; pl_join(cd, sizeof cd, proj, "cfd");              /* plan B9: the CFD samples a load or temperature uses */
+        NameList cl = { 0 };
+        if (pl_is_dir(cd) && pl_list_dir(cd, &cl, false, true) > 0) {
+            char vcd[PL_PATH]; pl_join(vcd, sizeof vcd, vd, "cfd"); pl_mkdirs(vcd);
+            for (int k = 0; k < cl.n; k++) { char a[PL_PATH], b[PL_PATH]; pl_join(a, sizeof a, cd, cl.names[k]); pl_join(b, sizeof b, vcd, cl.names[k]); copy_file(a, b); }
+        }
+        names_free(&cl);
         if (!fe_study_save(vd, &v)) { snprintf(err, (size_t)cap, "Could not write %s/study.ini", vd); return false; }
     }
     return true;

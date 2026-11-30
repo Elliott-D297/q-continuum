@@ -1,0 +1,69 @@
+# Improvement plan B9: CFD to FEA. A one-cell OpenFOAM case the size of the bar (tools/make_cfd_box.sh: 1 MPa on its top wall,
+# kinematic p times 1000 kg/m³) and a CalculiX block 100 x 10 x 10 mm held at its near end. Setup: a Pressure from CFD load,
+# the case's folder, its zmax wall, density 1000, brought in; the top face picked: it comes to 1000 N; run; the reactions
+# balance it.
+shell bash "$QC_TESTS/tools/make_cfd_box.sh" $SB/ws/cfdbox
+action go.new
+wait-until page New case
+click new-prog:calculix
+wait 5
+action case.blank
+wait 3
+click blank-name
+key a ctrl
+type bar
+click blank-start#2
+wait 2
+click blank-size#0
+key a ctrl
+type 100
+click blank-size#1
+key a ctrl
+type 10
+click blank-size#2
+key a ctrl
+type 10
+wait 2
+click blank-create
+wait-until page Setup timeout 10
+wait-until widget fea-view timeout 240
+wait 20
+click fea-addfix
+wait 10
+clickat fea-view 0.122 0.72
+wait 10
+click fea-pick#0
+wait 5
+click fea-addload#6
+wait 10
+clickat fea-view 0.44 0.48
+wait 10
+click fea-pick#100
+wait 5
+click fea-cfd-path#0
+type $SB/ws/cfdbox
+click fea-cfd-patch#0
+type zmax
+click fea-cfd-rho#0
+key A ctrl
+enter 1000
+wait 5
+click fea-cfd-go#0
+wait 20
+assert file cfd/pressure-1.csv
+assert log study.ini kind = cfdpressure
+assert log study.ini source = cfd/pressure-1.csv
+assert text 1 samples of p from zmax
+assert text comes to (0, 0, -1000) N
+assert not text don't line up
+screenshot $OUT/fea_cfd_setup.png
+assert text Ready: Static stress
+click fea-run
+wait-until page Run timeout 10
+wait-until job finished timeout 300
+wait 30
+click nav:results
+wait-until page Results
+wait 30
+assert text They balance the loads (0, 0, -1000) N
+screenshot $OUT/fea_cfd_results.png

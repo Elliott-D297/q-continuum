@@ -448,6 +448,115 @@ void ccx_run_load(const char *dir, const char *job, const char *logPath, CcxRun 
     }
 }
 
+/* ---------------------------------------------------------------- the run as it goes (plan B5) */
+void ccx_conv_free(CcxConv *c)
+{
+    free(c->inc); free(c->att); free(c->resF); free(c->corU); free(c->resQ); free(c->corT);
+    free(c->tot); free(c->dt); free(c->incAtt); free(c->incIt);
+    memset(c, 0, sizeof *c);
+}
+static int count_lines(const char *t) { int n = 0; for (; t && *t; t++) if (*t == '\n') n++; return n + 1; }
+bool ccx_conv_load(const char *dir, const char *job, CcxConv *c)
+{
+    ccx_conv_free(c);
+    char p[PL_PATH], f[300];
+    snprintf(f, sizeof f, "%s.cvg", job); pl_join(p, sizeof p, dir, f);
+    char *t = pl_read_file(p, NULL);
+    snprintf(f, sizeof f, "%s.sta", job); pl_join(p, sizeof p, dir, f);
+    char *u = pl_read_file(p, NULL);
+    if (!t && !u) return false;
+    int cap = count_lines(t), capI = count_lines(u);
+    c->inc = malloc(sizeof(int) * (size_t)cap); c->att = malloc(sizeof(int) * (size_t)cap);
+    c->resF = malloc(sizeof(float) * (size_t)cap); c->corU = malloc(sizeof(float) * (size_t)cap);
+    c->resQ = malloc(sizeof(float) * (size_t)cap); c->corT = malloc(sizeof(float) * (size_t)cap);
+    c->tot = malloc(sizeof(float) * (size_t)capI); c->dt = malloc(sizeof(float) * (size_t)capI);
+    c->incAtt = malloc(sizeof(int) * (size_t)capI); c->incIt = malloc(sizeof(int) * (size_t)capI);
+    if (!c->inc || !c->att || !c->resF || !c->corU || !c->resQ || !c->corT || !c->tot || !c->dt || !c->incAtt || !c->incIt) {
+        free(t); free(u); ccx_conv_free(c); return false;
+    }
+    for (char *l = t; l && *l; ) {
+        char *e = strchr(l, '\n'); if (e) *e = 0;
+        int st, inc, att, it, ce; double rf, cu, rq, ct;
+        if (sscanf(l, "%d %d %d %d %d %lf %lf %lf %lf", &st, &inc, &att, &it, &ce, &rf, &cu, &rq, &ct) == 9 && c->n < cap) {
+            int k = c->n++;
+            c->inc[k] = inc; c->att[k] = att; c->resF[k] = (float)rf; c->corU[k] = (float)cu; c->resQ[k] = (float)rq; c->corT[k] = (float)ct;
+            if (rf > 0) c->force = true;
+            if (rq > 0) c->flux = true;
+        }
+        l = e ? e + 1 : NULL;
+    }
+    for (char *l = u; l && *l; ) {
+        char *e = strchr(l, '\n'); if (e) *e = 0;
+        int st, inc, att, it; double tt, stt, dt;
+        if (sscanf(l, "%d %d %d %d %lf %lf %lf", &st, &inc, &att, &it, &tt, &stt, &dt) == 7 && c->nInc < capI) {
+            int k = c->nInc++;
+            c->tot[k] = (float)tt; c->dt[k] = (float)dt; c->incAtt[k] = att; c->incIt[k] = it;
+        }
+        l = e ? e + 1 : NULL;
+    }
+    free(t); free(u);
+    return true;
+}
+
+void ccx_watch(const CcxConv *c, double incMin, double period, CcxWatch *w)
+{
+    memset(w, 0, sizeof *w);
+    if (!c || !c->nInc) {
+        /* nothing converged yet: cutbacks of the first increment show as attempts in the .cvg */
+        int att = 0; for (int i = 0; c && i < c->n; i++) if (c->att[i] > att) att = c->att[i];
+        if (att > 1) { w->level = att >= 4 ? 2 : 1; w->recentCuts = att - 1;
+            pl_fmt_ui(w->text, sizeof w->text, "The first increment has been cut back %d time%s and hasn't converged yet", att - 1, att == 2 ? "" : "s"); }
+        return;
+    }
+    int k = c->nInc - 1, from = k - 4 < 0 ? 0 : k - 4, cuts = 0;
+    for (int i = from; i <= k; i++) cuts += c->incAtt[i] > 1 ? c->incAtt[i] - 1 : 0;
+    /* an increment being tried now: its attempts in the .cvg beyond the last converged one */
+    int nowAtt = 0; for (int i = c->n - 1; i >= 0 && c->inc[i] == c->nInc + 1; i--) if (c->att[i] > nowAtt) nowAtt = c->att[i];
+    if (nowAtt > 1) cuts += nowAtt - 1;
+    w->recentCuts = cuts; w->last = c->dt[k];
+    w->smallest = c->dt[0]; for (int i = 0; i <= k; i++) if (c->dt[i] < w->smallest) w->smallest = c->dt[i];
+    double left = period > 0 ? period - c->tot[k] : -1;
+    bool near = incMin > 0 && w->last <= 10 * incMin && (left < 0 || left > 10 * w->last);
+    if (near && cuts) {
+        w->level = 2;
+        pl_fmt_ui(w->text, sizeof w->text, "The increments are shrinking: the last was %.3g, near the smallest allowed (%.3g). If one more is cut below it, "
+                  "CalculiX stops the run.", w->last, incMin);
+    } else if (cuts >= 3) {
+        w->level = 1;
+        pl_fmt_ui(w->text, sizeof w->text, "%d cutbacks in the last %d increments: CalculiX is finding it hard to converge here (the last increment %.3g)",
+                  cuts, k - from + 1, w->last);
+    }
+}
+
+int ccx_failure_kind(const char *msg)
+{
+    if (!msg || !*msg) return CCXF_NONE;
+    if (strstr(msg, "increment size smaller than minimum")) return CCXF_MININC;
+    if (strstr(msg, "too many cutbacks")) return CCXF_CUTBACKS;
+    if (strstr(msg, "max. # of increments reached")) return CCXF_MAXINC;
+    if (strstr(msg, "too many iterations needed")) return CCXF_ITERS;
+    return CCXF_OTHER;
+}
+
+bool ccx_solver_linked_in(const char *buf, size_t n, const char *name)
+{
+    if (!strcasecmp(name, "SPOOLES") || !strncasecmp(name, "ITERATIVE", 9)) return true;
+    char needle[64]; snprintf(needle, sizeof needle, "the %s library is not linked", name);
+    return buf && n && !memmem(buf, n, needle, strlen(needle));
+}
+
+bool ccx_solver_linked(const char *name)
+{
+    static char *bin; static size_t binN; static bool read;
+    if (!read) {
+        read = true;
+        char exe[PL_PATH];
+        if (pl_which("ccx", exe, sizeof exe)) bin = pl_read_file(exe, &binN);
+    }
+    if (!strcasecmp(name, "SPOOLES") || !strncasecmp(name, "ITERATIVE", 9)) return true;
+    return bin && ccx_solver_linked_in(bin, binN, name);
+}
+
 double ccx_beam_f1(const CcxModel *m)
 {
     if (m->nBc != 1 || !(m->bc[0].d0 == 1 && m->bc[0].d1 >= 3) || m->bc[0].hasValue || m->nMat < 1 || !m->mat[0].hasE || !m->mat[0].hasRho || !m->nNodes)

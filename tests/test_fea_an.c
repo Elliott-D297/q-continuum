@@ -72,6 +72,15 @@ static void load(FeStudy *s, int kind, const char *face, double v, int dir) { Fe
 static void therm(FeStudy *s, int kind, const char *face, double v, double v2) { FeThermal *t = &s->th[s->nTh++]; memset(t, 0, sizeof *t); t->kind = kind; t->value = v; t->value2 = v2; if (face) { t->nf = 1; pl_strlcpy(t->face[0], face, 64); } }
 
 static char Dir[PL_PATH];
+static char *file_of(const char *name, const char *f) { char d[PL_PATH], p[PL_PATH]; pl_join(d, sizeof d, Dir, name); pl_join(p, sizeof p, d, f); return pl_read_file(p, NULL); }
+/* the run's log has no keyword or parameter CalculiX didn't know (plan B5: every one written is checked by running it) */
+static bool log_clean(const char *name)
+{
+    char *t = file_of(name, "log.ccx");
+    bool ok = t && !strstr(t, "not recognized") && !strstr(t, "*ERROR");
+    free(t);
+    return ok;
+}
 static bool run(const FeStudy *s, const char *name)
 {
     char d[PL_PATH]; pl_join(d, sizeof d, Dir, name);
@@ -80,7 +89,21 @@ static bool run(const FeStudy *s, const char *name)
     if (!fe_study_write(s, &M, d, err, sizeof err)) { printf("FAIL  %s: %s\n", name, err); fails++; return false; }
     char cmd[PL_PATH * 2]; snprintf(cmd, sizeof cmd, "cd '%s' && OMP_NUM_THREADS=2 ccx study > log.ccx 2>&1", d);
     if (system(cmd)) { printf("FAIL  %s: ccx failed (%s/log.ccx)\n", name, d); fails++; return false; }
+    if (!log_clean(name)) { printf("FAIL  %s: CalculiX objected (%s/log.ccx)\n", name, d); fails++; return false; }
     return true;
+}
+/* plan B5: the last total of a *NODE PRINT, TOTALS=ONLY block for a set in study.dat (component k of the line after its head) */
+static double dat_total(const char *name, const char *set, int k)
+{
+    char *t = file_of(name, "study.dat"); double v[3] = { NAN, NAN, NAN };
+    char head[64]; snprintf(head, sizeof head, "for set %s and time", set);
+    for (const char *q = t ? strstr(t, head) : NULL; q; q = strstr(q + 1, head)) {
+        const char *nl = strchr(q, '\n'); if (!nl) break;
+        while (*nl == '\n' || *nl == ' ' || *nl == '\r') nl++;
+        sscanf(nl, "%lf %lf %lf", &v[0], &v[1], &v[2]);
+    }
+    free(t);
+    return v[k];
 }
 
 /* every value block of a name in a .frd: f(time, node, values) for each node of each increment */
@@ -336,6 +359,93 @@ int main(int argc, char **argv)
         memcpy(M.x, xs, sizeof(double) * 3 * (size_t)M.n); free(xs);
         for (int g = 0; g < M.ng; g++) { double nx = M.gnorm[3 * g], ny = M.gnorm[3 * g + 1]; M.gnorm[3 * g] = c * nx + sn * ny; M.gnorm[3 * g + 1] = -sn * nx + c * ny; }
         (void)keep;
+    }
+    /* ---- plan B5: run controls. Each keyword run in CalculiX (run() fails on one it doesn't know) and checked by hand */
+    {
+        /* reactions summed per support (*NODE PRINT, TOTALS=ONLY): a cantilever's fixed end takes the 100 N tip load back */
+        FeStudy s; fe_study_default(&s); s.analysis = AN_STATIC; s.run.solver = SOL_SPOOLES;
+        fix(&s, FX_FIXED, X0); load(&s, LD_FORCE, XL, 100, DIR_MZ);
+        if (run(&s, "rc_reactions")) {
+            char *t = file_of("rc_reactions", "study.inp"); bool kw = t && strstr(t, "*STATIC, SOLVER=SPOOLES") && strstr(t, "TOTALS=ONLY"); free(t);
+            double rz = dat_total("rc_reactions", "FIX1", 2), rx = dat_total("rc_reactions", "FIX1", 0);
+            CHECK(kw && fabs(rz - 100) < 0.01 && fabs(rx) < 0.01, "run controls: SPOOLES named; the support's reactions summed in study.dat: Fz %.4f N (100), Fx %.2g (0)", rz, rx);
+        }
+        /* fixed increments: 10 of 0.1 (DIRECT), the same answer as automatic ones */
+        fe_study_default(&s); s.analysis = AN_NONLINEAR; s.inc = 0.1; s.run.fixed = true; s.run.outEvery = 5;
+        fix(&s, FX_ROLLER, X0); fix(&s, FX_ROLLER, Y0); fix(&s, FX_ROLLER, Z0);
+        load(&s, LD_FORCE, XL, 280 * A, DIR_PX);
+        if (run(&s, "rc_fixed")) {
+            char d[PL_PATH], lg[PL_PATH]; pl_join(d, sizeof d, Dir, "rc_fixed"); pl_join(lg, sizeof lg, d, "log.ccx");
+            CcxRun r; ccx_run_load(d, "study", lg, &r);
+            char *t = file_of("rc_fixed", "study.inp"); bool kw = t && strstr(t, "*STATIC, DIRECT") && strstr(t, "*NODE FILE, FREQUENCY=5"); free(t);
+            Acc sx = { 0 }; sx.x = -1; frd_last_mean("rc_fixed", "STRESS", &sx);
+            Acc a = { 0 }; a.want = node_at(LX, 0, 0); frd_blocks("rc_fixed", "DISP", node_x, &a);
+            double sEq = 280 * (1 + a.sum / LX);
+            CHECK(kw && r.nInc == 10 && fabs(r.incMin - 0.1) < 1e-9 && fabs(r.incMax - 0.1) < 1e-9 && !r.cutbacks,
+                  "run controls: fixed increments (DIRECT): %d of %.3g to %.3g, %d cutbacks (10 of 0.1, none)", r.nInc, r.incMin, r.incMax, r.cutbacks);
+            CHECK(fabs(sx.sum - sEq) < 0.005 * sEq, "run controls: fixed increments, stress %.2f MPa, force / the area now %.2f", sx.sum, sEq);
+            CcxConv cv = { 0 }; bool cvOk = ccx_conv_load(d, "study", &cv);
+            CHECK(cvOk && cv.nInc == 10 && cv.n >= 10 && cv.force && cv.resF[cv.n - 1] < CCX_CONV_RES,
+                  "convergence files read: %d iterations, %d increments, the last residual %.2g %% (under 0.5)", cv.n, cv.nInc, cv.n ? cv.resF[cv.n - 1] : -1.0);
+            ccx_conv_free(&cv);
+        }
+        /* NLGEOM off: the shape taken as unchanged, so the stress is the force over the first area, 280 MPa exactly */
+        fe_study_default(&s); s.analysis = AN_NONLINEAR; s.inc = 0.1; s.run.smallDefl = true;
+        fix(&s, FX_ROLLER, X0); fix(&s, FX_ROLLER, Y0); fix(&s, FX_ROLLER, Z0);
+        load(&s, LD_FORCE, XL, 280 * A, DIR_PX);
+        if (run(&s, "rc_small")) {
+            char *t = file_of("rc_small", "study.inp"); bool nl = t && strstr(t, "NLGEOM"); free(t);
+            Acc sx = { 0 }; sx.x = -1; frd_last_mean("rc_small", "STRESS", &sx);
+            CHECK(!nl && fabs(sx.sum - 280) < 0.005 * 280, "run controls: large deflection off: no NLGEOM, stress %.2f MPa = F / A0 280 (yielding still)", sx.sum);
+        }
+        /* an iterative solver and fixed steps on a steady heat step in four: still 350 K midway */
+        fe_study_default(&s); s.analysis = AN_HEAT; s.run.solver = SOL_ITCHOLESKY; s.run.incMax = 0.25; s.run.fixed = true;
+        therm(&s, TH_TEMP, X0, 400, 0); therm(&s, TH_TEMP, XL, 300, 0);
+        if (run(&s, "rc_heat")) {
+            char *t = file_of("rc_heat", "study.inp"); bool kw = t && strstr(t, "*HEAT TRANSFER, STEADY STATE, DIRECT, SOLVER=ITERATIVE CHOLESKY") && strstr(t, "0.25, 1"); free(t);
+            Acc a = { 0 }; frd_last_mean("rc_heat", "NDTEMP", &a); double T = a.sum;   /* the last step's mean: the profile is linear, the nodes even in x */
+            double q0 = dat_total("rc_heat", "TH1", 0), q1 = dat_total("rc_heat", "TH2", 0), want = 50.0 * A * 100 / LX;   /* k A dT / L, mW */
+            CHECK(kw && fabs(T - 350) < 0.5, "run controls: iterative Cholesky, 4 fixed steps: mean %.3f K at the end (350)", T);
+            CHECK(fabs(fabs(q0) - want) < 0.01 * want && fabs(q0 + q1) < 0.01 * want, "run controls: heat through the held faces %.2f and %.2f mW, k A dT / L %.2f", q0, q1, want);
+        }
+        /* an eigensolver refuses an iterative solver: it is left to CalculiX */
+        fe_study_default(&s); s.analysis = AN_FREQUENCY; s.run.solver = SOL_ITSCALING;
+        CHECK(!fe_solver_keyword(&s)[0], "run controls: a frequency study doesn't take an iterative solver");
+        s.run.solver = SOL_SPOOLES; s.modes = 2; fix(&s, FX_FIXED, X0);
+        if (run(&s, "rc_freq")) {
+            char d[PL_PATH], lg[PL_PATH]; pl_join(d, sizeof d, Dir, "rc_freq"); pl_join(lg, sizeof lg, d, "log.ccx");
+            CcxRun r; ccx_run_load(d, "study", lg, &r);
+            CHECK(r.nModes >= 1 && fabs(r.hz[0] - f1fe) < 1e-3 * f1fe, "run controls: *FREQUENCY, SOLVER=SPOOLES: f1 %.1f Hz (%.1f)", r.nModes ? r.hz[0] : 0, f1fe);
+        }
+        /* out of increments on purpose: 3 allowed where 10 are needed; the error is the one the fixes are offered for */
+        fe_study_default(&s); s.analysis = AN_NONLINEAR; s.inc = 0.1; s.run.fixed = true; s.run.maxInc = 3;
+        fix(&s, FX_ROLLER, X0); fix(&s, FX_ROLLER, Y0); fix(&s, FX_ROLLER, Z0);
+        load(&s, LD_FORCE, XL, 100 * A, DIR_PX);
+        {
+            char d[PL_PATH], err[300]; pl_join(d, sizeof d, Dir, "rc_maxinc"); pl_remove_tree(d); pl_mkdirs(d);
+            fe_study_write(&s, &M, d, err, sizeof err);
+            char cmd[PL_PATH * 2]; snprintf(cmd, sizeof cmd, "cd '%s' && OMP_NUM_THREADS=2 ccx study > log.ccx 2>&1", d);
+            int rc = system(cmd); (void)rc;
+            char *t = file_of("rc_maxinc", "log.ccx"); char line[300] = "";
+            const char *q = t ? strstr(t, "*ERROR") : NULL; if (q) sscanf(q, "%299[^\n]", line);
+            free(t);
+            CHECK(ccx_failure_kind(line + (line[0] == '*')) == CCXF_MAXINC, "run controls: 3 increments allowed of 10: '%s' read as out of increments", line);
+        }
+        /* the increments a study gets, with the controls at 0 (as before B5) and set */
+        fe_study_default(&s); s.analysis = AN_NONLINEAR; s.inc = 0.05; FeIncs ic; fe_study_incs(&s, &ic);
+        CHECK(fabs(ic.first - 0.05) < 1e-12 && fabs(ic.min - 1e-5) < 1e-12 && fabs(ic.max - 0.1) < 1e-12 && ic.maxInc == 1000, "increments: defaults as before (0.05, 1e-5, 0.1, 1000)");
+        s.run.fixed = true; s.inc = 0.0001; fe_study_incs(&s, &ic);
+        CHECK(ic.maxInc >= 10000, "increments: fixed 1e-4 of the load gets room for all of them (%d)", ic.maxInc);
+        fe_study_default(&s); s.analysis = AN_HEAT; s.transient = true; s.time = 60; s.run.incMin = 0.5; s.run.incMax = 120; fe_study_incs(&s, &ic);
+        CHECK(fabs(ic.first - 1.2) < 1e-12 && fabs(ic.min - 0.5) < 1e-12 && fabs(ic.max - 60) < 1e-12, "increments: transient heat 60 s: first 1.2 s, smallest 0.5, largest capped at the span");
+        /* study.ini keeps them */
+        char d[PL_PATH]; pl_join(d, sizeof d, Dir, "rc_ini"); pl_mkdirs(d);
+        fe_study_default(&s); s.run.fixed = true; s.run.incMin = 1e-6; s.run.maxInc = 77; s.run.smallDefl = true; s.run.solver = SOL_ITSCALING; s.run.outEvery = 3; s.run.threads = 6;
+        FeStudy b; fe_study_save(d, &s); fe_study_load(d, &b);
+        CHECK(b.run.fixed && b.run.incMin == 1e-6 && b.run.maxInc == 77 && b.run.smallDefl && b.run.solver == SOL_ITSCALING && b.run.outEvery == 3 && b.run.threads == 6,
+              "study.ini: the run controls round-trip");
+        fe_study_default(&s); fe_study_save(d, &s); char *t = file_of("rc_ini", "study.ini"); bool none = t && !strstr(t, "[run]"); free(t);
+        CHECK(none, "study.ini: no [run] section while every control is its default");
     }
     femesh_free(&M);
     printf(fails ? "FAILED (%d)\n" : "all ok\n", fails);

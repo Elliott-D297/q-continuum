@@ -20,6 +20,7 @@
 #include "festudy.h"
 #include "femeshq.h"
 #include "ccxmodel.h"
+#include "fea_int.h"
 #include "program.h"
 #include "pl_util.h"
 #include "input.h"
@@ -126,6 +127,11 @@ static void fea_sync(const char *proj)
 }
 
 static void save_study(void) { fe_study_save(F.proj, &F.s); F.dirty = true; }
+
+/* the one copy of the study, for the Run page's run controls (plan B5) */
+FeStudy *fea_study(const char *proj) { fea_sync(proj); return &F.s; }
+void fea_study_changed(void) { save_study(); }
+int  fea_mesh_nodes(void) { return F.ok ? F.m.n : 0; }
 
 /* ============================================================================ meshing, in the background */
 static bool mesh_busy(void) { return F.pid > 0; }

@@ -7,9 +7,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include "app.h"
 #include "ccxmodel.h"
+#include "fea_int.h"
 #include "gpu.h"
 #include "params.h"
 #include "program.h"
@@ -43,6 +45,12 @@ static struct {
 static int prog(void) { return A.cs ? A.cs->s.prog : 0; }
 static const ProgInfo *info(void) { return prog_info(prog()); }
 static const char *input(void) { return P.sel >= 0 && P.sel < P.inputs.n ? P.inputs.names[P.sel] : ""; }
+static const char *job_of_input(void)                    /* CalculiX's job: the input without .inp */
+{
+    static char j[160]; pl_strlcpy(j, input(), sizeof j);
+    char *dot = strrchr(j, '.'); if (dot && !strcasecmp(dot, ".inp")) *dot = 0;
+    return j;
+}
 
 static void edits_from_params(void)
 {
@@ -68,6 +76,7 @@ static void sync(void)
         pl_strlcpy(P.forPath, A.cs->s.path, sizeof P.forPath);
         P.procs = info()->mpi || info()->threads ? (A.env.nCpu >= 4 ? 4 : A.env.nCpu) : 1;
         if (prog() == PROG_ELMER || prog() == PROG_ASTER) P.procs = 1;
+        if (prog() == PROG_CALCULIX && fea_is_study(A.cs->s.path) && fea_study(A.cs->s.path)->run.threads > 0) P.procs = fea_study(A.cs->s.path)->run.threads;   /* B5 */
         P.inputsAt = -100; P.resAt = -100; P.ckAt = -100;
     }
     if (now - P.inputsAt > 3) {
@@ -749,7 +758,7 @@ static const CcxRun *ccx_run_get(Case *c, bool mine)
     return &R.r;
 }
 
-static float ccx_run_panel(Case *c, float x, float y, float w, bool mine)
+static float ccx_run_panel(Case *c, float x, float y, float w, bool mine, bool brief)   /* brief: a failed run (B5: room for its fix) */
 {
     ccx_run_get(c, mine);
     const CcxRun *r = &R.r; const CcxModel *m = &R.m;
@@ -829,7 +838,7 @@ static float ccx_run_panel(Case *c, float x, float y, float w, bool mine)
     else pl_fmt_ui(d, sizeof d, "Step time reached %.4g in increments from %.4g to %.4g (the first %.4g). Each increment is solved by Newton iterations until the forces "
                    "(or heat flows) balance; at most %d in one. An increment that converges easily lets the next grow; one that doesn't is cut back and tried smaller.",
                    r->stepTime, r->incMin, r->incMax, r->incFirst, r->itersMax);
-    y += ui_text_wrap(F_REG, 13, d, (Rectangle){ x, y, w, 140 }, 19, TH.text2, true) + 10;
+    if (!brief) y += ui_text_wrap(F_REG, 13, d, (Rectangle){ x, y, w, 140 }, 19, TH.text2, true) + 10;
     if (r->cutbacks >= 3 || (r->cutbacks && r->cutbacks * 2 >= r->nInc)) {
         pl_fmt_ui(t, sizeof t, "The increment was cut back %d time%s", r->cutbacks, r->cutbacks == 1 ? "" : "s");
         pl_fmt_ui(d, sizeof d, "Increments that didn't converge were halved and tried again. A few is normal; many slow the run and can end it. "
@@ -920,7 +929,10 @@ void page_prog_run(Rectangle r)
         ui_text(F_SEMI, 16, t, x, y, TH.text);
         if (mine && ui_button(ui_id("max-stop"), (Rectangle){ x + w - 110, y - 6, 110, 32 }, ICON_SQUARE, "Stop", BTN_DANGER)) job_stop(A.cj, GetTime());
         Rectangle body = { x, y + 38, w, r.y + r.height - y - 38 - 24 };
-        if (A.chartMax) { run_chart(body, pm); if (!pm || !pm->nSeries) chart_max_button(x + w, y + 44); }
+        if (A.chartMax) {
+            if (prog() == PROG_CALCULIX && ccx_conv_chart(body, c->s.path, job_of_input(), mine, pm)) {}   /* B5: from .cvg / .sta */
+            else { run_chart(body, pm); if (!pm || !pm->nSeries) chart_max_button(x + w, y + 44); }
+        }
         else run_console(body, &A.logs, pm ? (int)(pm - A.logs.logs) : logset_newest(&A.logs));
         return;
     }
@@ -939,6 +951,8 @@ void page_prog_run(Rectangle r)
         ui_select(ui_id("pr-input"), (Rectangle){ x, y, w, 36 }, items, n, &P.sel);
         y += 50;
     }
+    const bool feaStudy = prog() == PROG_CALCULIX && fea_is_study(c->s.path);
+    const int procs0 = P.procs;
     if (info()->mpi || info()->threads) {
         ui_text(F_MED, 13.5f, info()->threads ? "Threads" : "Processes", x, y + 8, TH.text);
         char np[16]; snprintf(np, sizeof np, "%d", P.procs);
@@ -954,6 +968,8 @@ void page_prog_run(Rectangle r)
         ui_text(F_REG, 12.5f, pinfo, x, y, TH.text3);
         y += 30;
     }
+    if (feaStudy && P.procs != procs0) { fea_study(c->s.path)->run.threads = P.procs; fea_study_changed(); }   /* kept with the study (B5) */
+    if (feaStudy) { ui_disable(false); y += fea_runctl_panel(c->s.path, x, y, w, mine); ui_disable(mine); }
     static bool adv;                                             /* D3: the rebuild switch and the coupled run, behind Advanced */
     if (info()->build) {
         y += ui_text_wrap(F_REG, 12.5f, "It builds by itself before running when the driver's source or CMakeLists.txt changed since the last build.",
@@ -1053,7 +1069,12 @@ void page_prog_run(Rectangle r)
     my += 62;
     }
     /* what went wrong, in words */
-    if (pm && pm->fatal && !mine && pm->fatalMsg[0]) {
+    /* B5: a CalculiX convergence error is explained with its fixes in place of the general box; the cutback watch goes here too */
+    const bool ccxConv = prog() == PROG_CALCULIX && pm && pm->fatal && !mine && ccx_failure_kind(pm->fatalMsg) >= CCXF_MININC && ccx_failure_kind(pm->fatalMsg) <= CCXF_ITERS;
+    if (prog() == PROG_CALCULIX)
+        my += ccx_watch_panel(c->s.path, job_of_input(), mx, my, mw, mine, pm && pm->fatal ? pm->fatalMsg : NULL,
+                              !mine && A.cj->stopped && !strcmp(A.cj->casePath, c->s.path));
+    if (pm && pm->fatal && !mine && pm->fatalMsg[0] && !ccxConv) {
         char title[96]; pl_fmt_ui(title, sizeof title, "%s stopped with an error", info()->name);
         float ch = callout_height(mw, title, pm->fatalMsg);
         callout((Rectangle){ mx, my, mw, ch }, TOAST_ERR, ICON_CIRCLE_X, title, pm->fatalMsg);
@@ -1066,7 +1087,7 @@ void page_prog_run(Rectangle r)
         char lp[PL_PATH]; char ln[96]; prog_log_name(prog(), input(), ln, sizeof ln); pl_join(lp, sizeof lp, c->s.path, ln);
         my += deme_run_panel(c->s.path, lp, mx, my, mw, mine);
     }
-    if (prog() == PROG_CALCULIX) my += ccx_run_panel(c, mx, my, mw, mine);   /* by analysis type (C3) */
+    if (prog() == PROG_CALCULIX) my += ccx_run_panel(c, mx, my, mw, mine, pm && pm->fatal && !mine);   /* by analysis type (C3) */
     if (prog() == PROG_DEME || prog() == PROG_CHRONO) {         /* a failed build: its first error */
         if (A.cj->failed && !strcmp(A.cj->casePath, c->s.path) && A.cj->cur < A.cj->n && !strcmp(A.cj->steps[A.cj->cur].id, "build")) {
             char e[300]; deme_build_error(c->s.path, e, sizeof e);
@@ -1076,7 +1097,8 @@ void page_prog_run(Rectangle r)
     /* chart and log share the rest */
     float rest = mon.y + mon.height - my - 20;
     float chH = fmaxf(180, rest * 0.45f);
-    run_chart((Rectangle){ mx, my, mw, chH }, pm);
+    if (!(prog() == PROG_CALCULIX && ccx_conv_chart((Rectangle){ mx, my, mw, chH }, c->s.path, job_of_input(), mine, pm)))   /* B5 */
+        run_chart((Rectangle){ mx, my, mw, chH }, pm);
     my += chH + 14;
     run_console((Rectangle){ mx, my, mw, mon.y + mon.height - my - 20 }, &A.logs, pm ? (int)(pm - A.logs.logs) : logset_newest(&A.logs));
     if (mine) ui_request_frames(1);

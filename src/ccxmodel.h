@@ -85,6 +85,31 @@ typedef struct {
     double cpu;                              /* Total CalculiX Time, s (-1: not finished)              */
 } CcxRun;
 void ccx_run_load(const char *dir, const char *job, const char *logPath, CcxRun *r);   /* job: the input without .inp */
+/* ---- plan B5: the run as it goes. <job>.cvg has a row per Newton iteration (the residual force and flux as % of the average,
+   the correction to the displacement and temperature as % of the increment's change); <job>.sta a row per converged increment
+   (attempts beyond the first were cut back). CalculiX accepts an iteration when the residual is under 0.5 % and the correction
+   under 1 % (its *CONTROLS, FIELD defaults R_n 0.005, C_n 0.01). */
+#define CCX_CONV_RES 0.5
+#define CCX_CONV_COR 1.0
+typedef struct {
+    int    n; int *inc, *att; float *resF, *corU, *resQ, *corT;   /* iterations                                   */
+    int    nInc; float *tot, *dt; int *incAtt, *incIt;            /* converged increments: total time, size, attempts, iterations */
+    bool   force, flux;                                           /* which residuals are used (non-zero somewhere) */
+} CcxConv;
+bool ccx_conv_load(const char *dir, const char *job, CcxConv *c);   /* false: no .cvg or .sta yet */
+void ccx_conv_free(CcxConv *c);
+/* the cutback watch: from the increments so far and the smallest allowed (0: unknown), a level (0 fine, 1 a few cutbacks,
+   2 shrinking towards the smallest, which stops the run) and a line saying it */
+typedef struct { int level, recentCuts; double last, smallest; char text[300]; } CcxWatch;
+void ccx_watch(const CcxConv *c, double incMin, double period, CcxWatch *w);
+/* why a run stopped, from its error line: what the run controls can change */
+enum { CCXF_NONE = 0, CCXF_MININC, CCXF_CUTBACKS, CCXF_MAXINC, CCXF_ITERS, CCXF_OTHER };
+int  ccx_failure_kind(const char *msg);
+/* whether the ccx on the PATH has a solver library (PARDISO, PASTIX ...): a ccx built without one keeps the error text "the
+   <name> library is not linked" in its binary. SPOOLES and the iterative solvers are always there. Read once; the scan of a
+   buffer is separate for the tests. */
+bool ccx_solver_linked(const char *name);
+bool ccx_solver_linked_in(const char *buf, size_t n, const char *name);
 /* a cantilever's first bending frequency (Euler-Bernoulli, 1.875^2/(2 pi) sqrt(E I / (rho A L^4)), the softer side); 0 when not one */
 double ccx_beam_f1(const CcxModel *m);
 /* ---- the model's mesh (workflow plan C4): nodes, element edges (each once) and which nodes the supports and loads act on */

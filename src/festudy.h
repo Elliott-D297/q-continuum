@@ -56,6 +56,19 @@ typedef struct { int kind; int nf; char face[FE_MAXFACES][64]; double value, val
 typedef struct { int nf; char face[FE_MAXFACES][64]; double size; } FeRefine;
 /* the material: a library name, or the library's values changed (custom) */
 typedef struct { double E, nu, rho, yield, uts, elong, k, cp, alpha; } FeMatProps;   /* SI: Pa, kg/m³, W/(m K), J/(kg K), 1/K */
+/* plan B5: how CalculiX goes through the step. Zeros keep CalculiX's (or the study's) own choice, so an old study.ini is
+   written as before. Increments are of the step: a fraction of the load for a static step, seconds in time. */
+enum { SOL_AUTO = 0, SOL_SPOOLES, SOL_PARDISO, SOL_PASTIX, SOL_ITSCALING, SOL_ITCHOLESKY, SOL__N };
+typedef struct {
+    bool   fixed;              /* fixed increments (DIRECT): each the first's size, never cut back             */
+    double incMin, incMax;     /* the smallest and largest an increment may be (0: the study's defaults)       */
+    int    maxInc;             /* most increments (INC=; 0: the study's default)                                */
+    bool   smallDefl;          /* nonlinear without NLGEOM: yielding only, the shape taken as unchanged         */
+    int    solver;             /* SOL_*                                                                         */
+    int    outEvery;           /* results written every this many increments (0: every one; dynamic: ~200 frames) */
+    int    threads;            /* OpenMP threads for the run (0: the Run page's choice)                         */
+} FeRunCtl;
+extern const char *const FE_SOL_WORD[SOL__N], *const FE_SOL_NAME[SOL__N];
 
 typedef struct {
     char   part[256];          /* the part's file, in the project folder                         */
@@ -79,6 +92,7 @@ typedef struct {
     FeFixture fix[FE_MAXITEM];
     FeLoad    load[FE_MAXITEM];
     FeThermal th[FE_MAXITEM];
+    FeRunCtl  run;
 } FeStudy;
 
 extern const char *const FE_AN_NAME[AN__N], *const FE_AN_WORD[AN__N];
@@ -103,6 +117,15 @@ bool fe_cylinder(const FeMesh *m, int g, double axis[3], double ctr[3], double *
 typedef struct { double force[3]; int fixedNodes, loadedNodes, unknownFaces; char problem[400]; } FeSummary;
 void fe_study_summary(const FeStudy *s, const FeMesh *m, FeSummary *out);
 bool fe_study_write(const FeStudy *s, const FeMesh *m, const char *proj, char *err, int cap);
+/* plan B5: what the run controls mean for the analysis. incremental: it goes in increments that can be cut back (nonlinear,
+   heat and thermal stress); timed: in time with a fixed step (dynamic); iterative solvers are refused by the eigensolvers
+   (frequency, buckling, and the modes of dynamic and harmonic). The increment values used when the controls are 0. */
+bool fe_an_incremental(const FeStudy *s);
+bool fe_an_eigen(int an);
+typedef struct { double first, min, max, period; int maxInc; bool time; } FeIncs;
+void fe_study_incs(const FeStudy *s, FeIncs *o);
+/* the solver's keyword (SPOOLES ...), "" for CalculiX's default; one an eigensolver can't use falls back to "" */
+const char *fe_solver_keyword(const FeStudy *s);
 /* plan B4: what the supports leave free. Each held direction c at a node r stops the rigid motions (t, w) with
    c.t + w.(r x c) != 0; the motions none of them stops are the near-zero eigenvectors of the sum of a a^T, a = (c, r x c).
    free: how many (0..6); each a translation or a rotation (axis, and a point the rotation axis passes) */

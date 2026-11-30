@@ -158,6 +158,50 @@ int main(int argc, char **argv)
         CHECK(held == 25 && all3 == 25 && loaded == 25, "25 nodes held in x, y and z (FIXED), 25 loaded (TIP)");
         ccx_mesh_free(&g);
     }
+    /* ---- plan B5: the convergence files, the cutback watch, the failure kinds, the solver probe */
+    {
+        char cd[PL_PATH]; pl_join(cd, sizeof cd, d, "conv"); pl_mkdirs(cd);
+        char p[PL_PATH];
+        const char *cvg =
+            "SUMMARY OF C0NVERGENCE INFORMATION\n  STEP   INC  ATT   ITER     CONT.   RESID.        CORR.      RESID.      CORR.\n"
+            "                              EL.    FORCE         DISP       FLUX        TEMP.\n                              (#)     (%)           (%)        (%)         (%)\n"
+            "     1     1     1     1        0  0.7440E+00  0.1000E+03  0.0000E+00  0.1000E-29\n"
+            "     1     1     1     2        0  0.1000E-02  0.2243E-01  0.0000E+00  0.1000E-29\n"
+            "     1     2     1     1        0  0.5000E+02  0.1000E+03  0.0000E+00  0.1000E-29\n"
+            "     1     2     2     1        0  0.3000E+00  0.1000E+03  0.0000E+00  0.1000E-29\n"
+            "     1     2     2     2        0  0.1000E-03  0.1000E-02  0.0000E+00  0.1000E-29\n"
+            "     1     3     1     1        0  0.9000E+02  0.1000E+03  0.0000E+00  0.1000E-29\n";
+        const char *sta = "SUMMARY OF JOB INFORMATION\n  STEP      INC     ATT  ITRS     TOT TIME     STEP TIME      INC TIME\n"
+                          "     1          1     1     2  0.100000E+00  0.100000E+00  0.100000E+00\n"
+                          "     1          2     2     3  0.150000E+00  0.150000E+00  0.500000E-01\n";
+        pl_join(p, sizeof p, cd, "job.cvg"); pl_write_file(p, cvg, strlen(cvg));
+        pl_join(p, sizeof p, cd, "job.sta"); pl_write_file(p, sta, strlen(sta));
+        CcxConv c = { 0 };
+        CHECK(ccx_conv_load(cd, "job", &c) && c.n == 6 && c.nInc == 2, "convergence: 6 iterations, 2 increments read");
+        CHECK(c.force && !c.flux && c.inc[3] == 2 && c.att[3] == 2 && fabs(c.resF[4] - 1e-4) < 1e-9 && fabs(c.corU[1] - 0.02243) < 1e-6, "convergence: columns (residual force, correction, attempt)");
+        CHECK(fabs(c.dt[1] - 0.05) < 1e-7 && c.incAtt[1] == 2 && c.incIt[1] == 3 && fabs(c.tot[1] - 0.15) < 1e-7, "convergence: increments (size, attempts, iterations, time)");
+        CcxWatch w;
+        ccx_watch(&c, 1e-5, 1, &w);
+        CHECK(w.level == 0 && w.recentCuts == 1, "watch: one cutback is no alarm");
+        ccx_watch(&c, 0.01, 1, &w);
+        CHECK(w.level == 2 && strstr(w.text, "smallest"), "watch: cut back with the increment within 10x of the smallest: level 2");
+        ccx_conv_free(&c);
+        const char *cvg2 = "     1     1     1     1        0  0.5E+02  0.1E+03  0.0  0.0\n     1     1     2     1        0  0.5E+02  0.1E+03  0.0  0.0\n"
+                           "     1     1     3     1        0  0.5E+02  0.1E+03  0.0  0.0\n     1     1     4     1        0  0.5E+02  0.1E+03  0.0  0.0\n";
+        pl_join(p, sizeof p, cd, "job.cvg"); pl_write_file(p, cvg2, strlen(cvg2));
+        pl_join(p, sizeof p, cd, "job.sta"); remove(p);
+        CHECK(ccx_conv_load(cd, "job", &c) && c.n == 4 && c.nInc == 0, "convergence: a first increment still being tried");
+        ccx_watch(&c, 1e-5, 1, &w);
+        CHECK(w.level == 2 && w.recentCuts == 3, "watch: the first increment cut back 3 times: level 2");
+        ccx_conv_free(&c);
+        CHECK(!ccx_conv_load(cd, "nothing", &c), "convergence: no files, nothing read");
+        CHECK(ccx_failure_kind("ERROR: increment size smaller than minimum") == CCXF_MININC && ccx_failure_kind("ERROR: too many cutbacks") == CCXF_CUTBACKS
+              && ccx_failure_kind("ERROR in nonlingeo: max. # of increments reached") == CCXF_MAXINC && ccx_failure_kind("ERROR: too many iterations needed") == CCXF_ITERS
+              && ccx_failure_kind("ERROR reading *BOUNDARY") == CCXF_OTHER && ccx_failure_kind(NULL) == CCXF_NONE, "failure kinds from CalculiX's error lines");
+        const char bin[] = "xx *ERROR in arpack: the PARDISO library is not linked yy";
+        CHECK(!ccx_solver_linked_in(bin, sizeof bin, "PARDISO") && ccx_solver_linked_in(bin, sizeof bin, "PASTIX") && ccx_solver_linked_in(bin, sizeof bin, "SPOOLES"),
+              "solver probe: the 'not linked' text means the library is missing");
+    }
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails ? 1 : 0;
 }

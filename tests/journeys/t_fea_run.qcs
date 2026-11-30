@@ -1,0 +1,84 @@
+# Improvement plan B5: a part study's run controls and live run. The flange STEP meshed in SALOME, its base fixed and 1000 N
+# on the boss; a nonlinear study. Run page: the run controls (summary, then opened: increments, NLGEOM, solver, results),
+# fixed increments run; the convergence chart (per Newton iteration, from study.cvg) and the increments chart (study.sta);
+# then 3 increments allowed where 10 are needed: CalculiX stops, the fix (Allow more increments) is offered and taken.
+shell cp "$QC_TESTS/tools/flange_mm.step" $SB/flange.step
+action go.new
+wait-until page New case
+click new-prog:calculix
+wait 5
+click label:A part from a file
+wait 5
+click np-part-path
+type $SB/flange.step
+wait 5
+click clone-go
+wait-until page Setup timeout 10
+wait-until widget fea-view timeout 180
+wait 30
+click fea-an#1
+wait 5
+click fea-addfix
+wait 10
+clickat fea-view 0.5 0.83
+wait 10
+click fea-pick#0
+wait 5
+click fea-addload#0
+wait 10
+clickat fea-view 0.5 0.26
+wait 10
+click fea-val#0
+key A ctrl
+enter 1000
+wait 10
+assert text Ready: Nonlinear
+click nav:run
+wait-until page Run
+wait 20
+assert text Run controls
+assert text Increments from 0.1 of the load
+click fea-rc
+wait 10
+assert widget fea-rc-solver
+assert widget fea-rc-nlgeom
+assert text SPOOLES
+screenshot $OUT/fea_runctl.png
+click fea-rc-mode#1
+wait 10
+assert log study.ini fixed = 1
+assert text Fixed increments of 0.1 of the load (10)
+click run-go
+wait-until job finished timeout 300
+wait 30
+assert log study.inp *STATIC, DIRECT
+assert log study.inp TOTALS=ONLY
+assert file study.cvg
+assert widget ccx-chart#0
+assert text Newton iterations over 10 increments
+screenshot $OUT/fea_conv.png
+click ccx-chart#1
+wait 10
+assert text increment size
+assert text 10 increments, 0 cutbacks
+screenshot $OUT/fea_incs.png
+click ccx-chart#0
+wait 5
+# out of increments on purpose: the error is explained and its fixes offered
+click fea-rc-maxinc
+key A ctrl
+enter 3
+wait 10
+assert log study.ini maxInc = 3
+click run-go
+wait-until job failed timeout 300
+wait 30
+assert text It ran out of increments
+assert widget ccx-fix#0
+screenshot $OUT/fea_maxinc.png
+click ccx-fix#0
+wait 10
+assert log study.ini maxInc = 15
+click fea-rc-reset
+wait 10
+assert not log study.ini [run]

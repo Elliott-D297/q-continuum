@@ -22,6 +22,7 @@
 #include "fereport.h"
 #include "vizfe.h"
 #include "fesweep.h"
+#include "fehand.h"
 #include "pl_util.h"
 
 static int fails;
@@ -573,6 +574,27 @@ int main(int argc, char **argv)
         CHECK(all && !strcmp(wm.name, "material-1") && fabs(rm[1].q[SQ_U] / rm[0].q[SQ_U] - want) < 0.01 * want,
               "material sweep: aluminium bends %.3f times as far as steel (E ratio %.3f; Poisson's ratio differs a little)", all ? rm[1].q[SQ_U] / rm[0].q[SQ_U] : 0, want);
         CHECK(fe_sweep_delete(pj, &wm) && fe_sweep_list(pj, ls, 4) == 1, "sweep deleted: one left");
+    }
+    /* ---- plan B8: hand checks. The bar is a box held at one end: each textbook answer against the run */
+    {
+        struct { const char *dir; int an; } C[] = { { "rc_reactions", AN_STATIC }, { "frequency", AN_FREQUENCY }, { "buckling", AN_BUCKLE }, { "heat_ends", AN_HEAT } };
+        for (int c = 0; c < 4; c++) {
+            FeStudy s; fe_study_default(&s); s.analysis = C[c].an;
+            if (C[c].an == AN_STATIC) { fix(&s, FX_FIXED, X0); load(&s, LD_FORCE, XL, 100, DIR_MZ); }
+            if (C[c].an == AN_FREQUENCY) { s.modes = 4; fix(&s, FX_FIXED, X0); }
+            if (C[c].an == AN_BUCKLE) { s.modes = 2; fix(&s, FX_FIXED, X0); load(&s, LD_FORCE, XL, 1, DIR_MX); }
+            if (C[c].an == AN_HEAT) { therm(&s, TH_TEMP, X0, 400, 0); therm(&s, TH_TEMP, XL, 300, 0); }
+            char d[PL_PATH]; pl_join(d, sizeof d, Dir, C[c].dir);
+            FeReport r; bool rok = fe_report_make(d, &s, &M, &r);
+            FeHand h; bool hok = rok && fe_hand_check(&s, &M, &r, &h);
+            double diff = hok && h.hand ? (h.fe - h.hand) / h.hand * 100 : 999;
+            char wt[4000] = ""; if (hok) wk_text(&h.wk, wt, sizeof wt);
+            CHECK(hok && fabs(diff) < 4 && strlen(wt) > 100, "hand check, %s: by hand %.5g %s, CalculiX %.5g (%+.2f %%), the working %zu characters",
+                  hok ? h.title : C[c].dir, hok ? h.hand : 0, hok ? h.unit : "", hok ? h.fe : 0, diff, strlen(wt));
+        }
+        /* a part that isn't a plain bar (held on a side face too) has none */
+        FeStudy s; fe_study_default(&s); s.analysis = AN_STATIC; fix(&s, FX_FIXED, X0); fix(&s, FX_ROLLER, Y0); load(&s, LD_FORCE, XL, 100, DIR_MZ);
+        FeHand h; CHECK(!fe_hand_check(&s, &M, NULL, &h), "hand check: none for a bar held two ways");
     }
     femesh_free(&M);
     printf(fails ? "FAILED (%d)\n" : "all ok\n", fails);

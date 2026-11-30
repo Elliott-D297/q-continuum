@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include "glossary.h"
 #include <time.h>
 #include "app.h"
 #include "ccxmodel.h"
@@ -14,6 +15,8 @@
 #include "festudy.h"
 #include "fereport.h"
 #include "fesweep.h"
+#include "fehand.h"
+#include "report.h"
 #include "gci.h"
 #include "teach.h"
 #include <unistd.h>
@@ -132,7 +135,7 @@ float fea_runctl_panel(const char *proj, float x, float y, float w, bool locked)
                               "For a time history you want at even steps."
                             : ic.time ? "CalculiX grows an increment that converges easily and halves one that doesn't (a cutback). The step's "
                                         "length is the time asked on Setup; the smallest stops a run that keeps failing."
-                                      : "The load goes on as a fraction of the whole, from 0 to 1. CalculiX grows an increment that converges easily "
+                                      : "The load goes on as a fraction of the whole, from 0 to 1. CalculiX grows an [[newton-iteration|increment]] that converges easily "
                                         "and halves one that doesn't (a cutback); below the smallest it stops.", x, y, w);
     }
     if (an == AN_DYNAMIC) {                                       /* ---- the time step of a modal dynamic step */
@@ -150,7 +153,7 @@ float fea_runctl_panel(const char *proj, float x, float y, float w, bool locked)
         ui_register(ui_id("fea-rc-nlgeom"), (Rectangle){ x, y, 44, 26 }, "Large deflection");
         ui_text(F_MED, 13.5f, "Large deflection (NLGEOM)", x + 56, y + 4, TH.text);
         y += 34;
-        y += note(lg ? "The stiffness follows the shape as it changes: a thin part that bends a long way, a cable or a membrane taking load as "
+        y += note(lg ? "The stiffness follows the shape as it changes ([[nlgeom|large deflection]]): a thin part that bends a long way, a cable or a membrane taking load as "
                        "it stretches. Slower, and right either way."
                      : "Off: the shape is taken as unchanged and only the material is nonlinear (yielding). Fine while deflections are "
                        "small next to the part; wrong for a part that swings or stiffens as it bends.", x, y, w);
@@ -197,6 +200,11 @@ float fea_runctl_panel(const char *proj, float x, float y, float w, bool locked)
     }
     y += 42;
     ui_disable(false);
+    if (ui_button(ui_id("fea-export-run"), (Rectangle){ x, y, w, 32 }, ICON_SAVE, "Export run.sh", BTN_GHOST)) {
+        char err[300];
+        if (fea_export_runsh(proj, err, sizeof err)) ui_toast(TOAST_OK, "Wrote run.sh: the study from a terminal (q-continuum fea, else ccx)"); else ui_toast(TOAST_ERR, "%s", err);
+    }
+    y += 42;
     if (ch) fea_study_changed();
     return y - y0;
 }
@@ -534,9 +542,15 @@ float fea_report_panel(const char *proj, float x, float y, float w)
     FeStudy *s = fea_study(proj);
     float y0 = y;
     char t[300], d[600];
-    y += section_head(x, y, w, "What the study found", FE_AN_NAME[s->analysis]);
+    float rbw = ui_button_width(ICON_FILE_TEXT, "Write a report");
+    if (ui_button(ui_id("fea-report-go"), (Rectangle){ x + w - rbw, y, rbw, 32 }, ICON_FILE_TEXT, "Write a report", BTN_SECONDARY)) {
+        char out[PL_PATH], err[300];
+        if (fea_write_report(proj, out, sizeof out, err, sizeof err)) ui_toast(TOAST_OK, "Wrote %s", out); else ui_toast(TOAST_ERR, "%s", err);
+    }
+    ui_tooltip((Rectangle){ x + w - rbw, y, rbw, 32 }, "report/report.md: what the study found, the hand check, the studies' tables and charts, the Visualization pictures (report.html too with pandoc)");
+    y += section_head(x, y, w - rbw - 12, "What the study found", FE_AN_NAME[s->analysis]);
     pl_fmt_ui(t, sizeof t, "Mass %.4g kg", r->mass);
-    pl_fmt_ui(d, sizeof d, "%.4g mm³ of %s", r->volume, s->material);
+    pl_fmt_ui(d, sizeof d, "%.6g mm³ of %s", r->volume, s->material);
     y += rep_row(ICON_BOX, TH.text3, t, d, x, y, w);
     if (r->hasPeak) {
         pl_fmt_ui(t, sizeof t, "Peak displacement %.4g mm", r->peakU);
@@ -551,11 +565,11 @@ float fea_report_panel(const char *proj, float x, float y, float w)
     if (r->hasS && !r->nModes && !r->nBuck) {
         pl_fmt_ui(t, sizeof t, "Largest von Mises stress %.4g MPa", r->vmMax);
         pl_fmt_ui(d, sizeof d, "%s, at (%.4g, %.4g, %.4g) mm. A sharp inside corner or a load on a point or an edge makes a peak that grows as the mesh is "
-                  "refined: look at where it is before trusting it.", r->vmWhere, r->vmAt[0], r->vmAt[1], r->vmAt[2]);
+                  "refined (a [[singularity]]): look at where it is before trusting it.", r->vmWhere, r->vmAt[0], r->vmAt[1], r->vmAt[2]);
         y += rep_row(ICON_GAUGE, TH.accent, t, d, x, y, w);
         if (r->sfMin > 0) {
             pl_fmt_ui(t, sizeof t, "Least safety factor %.3g against yielding", r->sfMin);
-            pl_fmt_ui(d, sizeof d, "%s yields at %.4g MPa; %s", s->material, r->yield, r->sfMin < 1 ? "the part yields there: a linear answer no longer holds (run it as Nonlinear)"
+            pl_fmt_ui(d, sizeof d, "%s [[yield-strength|yields]] at %.4g MPa; %s", s->material, r->yield, r->sfMin < 1 ? "the part yields there: a linear answer no longer holds (run it as Nonlinear)"
                       : r->sfMin < 1.5 ? "little margin for a structure (1.5 to 2 is usual)" : "the stress is well within the material's strength");
             y += rep_row(r->sfMin < 1.5 ? ICON_TRIANGLE_ALERT : ICON_CIRCLE_CHECK, r->sfMin < 1.5 ? TH.warn : TH.ok, t, d, x, y, w);
         }
@@ -584,7 +598,7 @@ float fea_report_panel(const char *proj, float x, float y, float w)
             bool ok = mag > 0 ? res < 0.01 * mag : res < 1e-6;
             pl_fmt_ui(t, sizeof t, ok ? "They balance the loads (%.4g, %.4g, %.4g) N" : "They don't balance the loads (%.4g, %.4g, %.4g) N", r->load[0], r->load[1], r->load[2]);
             y += rep_row(ok ? ICON_CIRCLE_CHECK : ICON_TRIANGLE_ALERT, ok ? TH.ok : TH.warn, t,
-                         ok ? "Equilibrium: what holds the part pushes back exactly as hard as it is loaded." : "Check a load on a held face (it goes straight into the support) or a pressure on a curved face.", x, y + 4, w) + 4;
+                         ok ? "Equilibrium: what holds the part pushes back exactly as hard as it is loaded (the [[reaction-force|reactions]])." : "Check a load on a held face (it goes straight into the support) or a pressure on a curved face.", x, y + 4, w) + 4;
         }
     }
     if (r->nHeat) {
@@ -612,7 +626,7 @@ float fea_report_panel(const char *proj, float x, float y, float w)
             for (int k = 0; k < 3; k++) { pl_fmt_ui(v, sizeof v, "%.1f %%", 100 * r->mfrac[i][k]); ui_text(F_MONO, 12.5f, v, c[2 + k], y, r->mfrac[i][k] > 0.1 ? TH.text : TH.text3); }
             y += 22;
         }
-        y += ui_text_wrap(F_REG, 12.5f, "The mass moving is each mode's effective mass as a share of all of it: a mode with a big share in a direction is the one a "
+        y += ui_text_wrap(F_REG, 12.5f, "The mass moving is each mode's [[effective-mass|effective mass]] as a share of all of it: a mode with a big share in a direction is the one a "
                           "shake in that direction excites. If the shares add up to well under 80 %, ask for more modes.", (Rectangle){ x + 10, y + 4, w - 20, 60 }, 18, TH.text3, true) + 12;
     }
     if (r->nBuck) {
@@ -622,12 +636,108 @@ float fea_report_panel(const char *proj, float x, float y, float w)
             char v[160]; pl_fmt_ui(v, sizeof v, "Shape %d: load factor %.5g", i + 1, r->bf[i]);
             ui_text(F_MONO, 12.5f, v, x + 10, y, i == 0 ? TH.text : TH.text3); y += 22;
         }
-        pl_fmt_ui(d, sizeof d, "It buckles at %.4g times the loads put on it (the first factor). Under 1, it buckles before the full load; a real part, never "
+        pl_fmt_ui(d, sizeof d, "It buckles at %.4g times the loads put on it (the first [[buckling-factor|factor]]). Under 1, it buckles before the full load; a real part, never "
                   "perfectly straight, goes at less: keep a margin of 3 or more.", r->bf[0]);
         y += ui_text_wrap(F_REG, 12.5f, d, (Rectangle){ x + 10, y + 4, w - 20, 60 }, 18, r->bf[0] < 3 ? TH.warn : TH.text3, true) + 12;
     }
+    /* plan B8: checked by hand, when the part is a bar with a textbook answer */
+    static FeHand hc;
+    if (fea_mesh() && fe_hand_check(s, fea_mesh(), r, &hc)) {
+        y += 6;
+        ui_text(F_SEMI, 13, ui_cap("Checked by hand"), x, y, TH.text2); y += 24;
+        double diff = !isnan(hc.fe) && hc.hand != 0 ? (hc.fe - hc.hand) / hc.hand * 100 : NAN;
+        pl_fmt_ui(t, sizeof t, "%s: by hand %.5g %s, CalculiX %.5g %s%s", hc.title, hc.hand, hc.unit, hc.fe, hc.unit, isnan(diff) ? "" : TextFormat(" (%+.2f %%)", diff));
+        bool close = !isnan(diff) && fabs(diff) < 5;
+        y += rep_row(close ? ICON_CIRCLE_CHECK : ICON_INFO, close ? TH.ok : TH.text3, t, hc.why, x, y, w);
+        y += teach_working("fea-hand-wk", x + 28, y, w - 28, &hc.wk) + 8;
+    }
     ui_divider(x, y, w);
     return y + 16 - y0;
+}
+
+/* plan B8: the study written up: report/report.md (what it found, the hand check, each study's table and chart), report.html
+   too when pandoc is there. out: the path written */
+bool fea_write_report(const char *proj, char *out, int ocap, char *err, int ecap)
+{
+    const FeReport *r = report_get(proj);
+    FeStudy *s = fea_study(proj);
+    if (!r || !s) { snprintf(err, (size_t)ecap, "No results yet: run the study first"); return false; }
+    char dir[PL_PATH]; pl_join(dir, sizeof dir, proj, "report");
+    if (!pl_mkdirs(dir)) { snprintf(err, (size_t)ecap, "Could not make %s", dir); return false; }
+    Str md; str_init(&md);
+    char date[64]; time_t now = time(NULL); strftime(date, sizeof date, "%Y-%m-%d %H:%M", localtime(&now));
+    str_catf(&md, "# %s\n\nA CalculiX part study, written up by Q-Continuum on %s.\n\n", pl_basename(proj), date);
+    str_catf(&md, "- Material: %s; elements %s; %d supports, %d loads, %d thermal conditions\n\n", s->material, s->order == 1 ? "linear" : "quadratic", s->nFix, s->nLoad, s->nTh);
+    fe_report_markdown(r, s, &md);
+    static FeHand hc;
+    if (fea_mesh() && fe_hand_check(s, fea_mesh(), r, &hc)) {
+        static char wt[6000]; wk_text(&hc.wk, wt, sizeof wt);
+        str_catf(&md, "## Checked by hand\n\n%s: by hand %.5g %s, CalculiX %.5g %s", hc.title, hc.hand, hc.unit, hc.fe, hc.unit);
+        if (!isnan(hc.fe) && hc.hand != 0) str_catf(&md, " (%+.2f %%)", (hc.fe - hc.hand) / hc.hand * 100);
+        char why[400]; gloss_strip(hc.why, why, sizeof why, NULL, 0);
+        str_catf(&md, ". %s\n\n```\n%s\n```\n\n", why, wt);
+    }
+    /* each study of the part: its table, a chart of the first answer */
+    static FeSweep sw[16]; int ns = fe_sweep_list(proj, sw, 16);
+    for (int i = 0; i < ns; i++) {
+        FeSweepRes rs[SW_MAXV]; int qs[SQ__N], nq = 0;
+        for (int v = 0; v < sw[i].n; v++) { char vd[PL_PATH]; fe_sweep_variant(proj, &sw[i], v, vd, sizeof vd); fe_sweep_result(vd, &rs[v]); }
+        for (int q = 0; q < SQ__N; q++) for (int v = 0; v < sw[i].n; v++) if (rs[v].done && !isnan(rs[v].q[q])) { qs[nq++] = q; break; }
+        str_catf(&md, "## Study %s (%s)\n\n| %s | Elements |", sw[i].name, SW_NAME[sw[i].kind], SW_NAME[sw[i].kind]);
+        for (int j = 0; j < nq; j++) str_catf(&md, " %s%s%s%s |", SQ_NAME[qs[j]], SQ_UNIT[qs[j]][0] ? " (" : "", SQ_UNIT[qs[j]], SQ_UNIT[qs[j]][0] ? ")" : "");
+        str_cat(&md, "\n|---|---|"); for (int j = 0; j < nq; j++) str_cat(&md, "---|"); str_cat(&md, "\n");
+        float xs[SW_MAXV], ys[SW_MAXV]; int np = 0;
+        for (int v = 0; v < sw[i].n; v++) {
+            str_catf(&md, "| %s | %s |", sw[i].val[v], rs[v].done ? TextFormat("%d", rs[v].elems) : rs[v].failed ? "failed" : "not run");
+            for (int j = 0; j < nq; j++) { if (rs[v].done && !isnan(rs[v].q[qs[j]])) str_catf(&md, " %.5g |", rs[v].q[qs[j]]); else str_cat(&md, " - |"); }
+            str_cat(&md, "\n");
+            if (nq && rs[v].done && !isnan(rs[v].q[qs[0]])) { xs[np] = (float)fe_sweep_x(&sw[i], v); ys[np] = (float)rs[v].q[qs[0]]; np++; }
+        }
+        if (np >= 2) {
+            char svg[PL_PATH], nm[96]; snprintf(nm, sizeof nm, "%s.svg", sw[i].name); pl_join(svg, sizeof svg, dir, nm);
+            RptSeries se = { SQ_NAME[qs[0]], xs, ys, np };
+            if (rpt_svg(svg, SQ_NAME[qs[0]], SW_NAME[sw[i].kind], SQ_UNIT[qs[0]], &se, 1, false)) str_catf(&md, "\n![%s](%s)\n", SQ_NAME[qs[0]], nm);
+        }
+        str_cat(&md, "\n");
+    }
+    /* the Visualization page's screenshots */
+    char vd[PL_PATH]; pl_join(vd, sizeof vd, proj, "visualization");
+    NameList pngs = { 0 };
+    if (pl_is_dir(vd) && pl_list_dir(vd, &pngs, false, true) > 0) {
+        bool any = false;
+        for (int i = 0; i < pngs.n; i++) if (pl_ends_with(pngs.names[i], ".png")) { if (!any) { str_cat(&md, "## Pictures\n\n"); any = true; } str_catf(&md, "![%s](../visualization/%s)\n\n", pngs.names[i], pngs.names[i]); }
+    }
+    names_free(&pngs);
+    char p[PL_PATH]; pl_join(p, sizeof p, dir, "report.md");
+    bool ok = pl_write_file(p, md.s, md.len);
+    str_free(&md);
+    if (!ok) { snprintf(err, (size_t)ecap, "Could not write %s", p); return false; }
+    char pd[PL_PATH];
+    if (pl_which("pandoc", pd, sizeof pd)) {
+        char qd[PL_PATH + 8], cmd[PL_PATH * 2]; pl_shell_quote(qd, sizeof qd, dir);
+        snprintf(cmd, sizeof cmd, "cd %s && pandoc -s report.md -o report.html --metadata title=Report >/dev/null 2>&1", qd);
+        if (system(cmd)) {}
+    }
+    pl_strlcpy(out, p, (size_t)ocap);
+    return true;
+}
+
+/* plan B8: run.sh beside the study: the whole study from the command line (Q-Continuum's own, else ccx on the deck as it is) */
+bool fea_export_runsh(const char *proj, char *err, int ecap)
+{
+    const char *sh =
+        "#!/bin/bash\n"
+        "# Runs this CalculiX part study without the Q-Continuum window: meshes the part when needed, writes study.inp from\n"
+        "# study.ini, runs CalculiX and writes report.md. Arguments go to q-continuum fea (--mesh, --no-run, --threads N).\n"
+        "cd \"$(dirname \"$0\")\" || exit 1\n"
+        "if command -v q-continuum >/dev/null 2>&1; then exec q-continuum fea . \"$@\"; fi\n"
+        "# No Q-Continuum here: CalculiX on the deck as Q-Continuum last wrote it (study.inp, study_mesh.inp)\n"
+        "export OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}\n"
+        "exec ccx -i study\n";
+    char p[PL_PATH]; pl_join(p, sizeof p, proj, "run.sh");
+    if (!pl_write_file(p, sh, strlen(sh))) { snprintf(err, (size_t)ecap, "Could not write run.sh in the project folder"); return false; }
+    chmod(p, 0755);
+    return true;
 }
 
 /* ============================================================================ studies of the part (plan B7) */

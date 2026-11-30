@@ -1,0 +1,61 @@
+# Improvement plan B8: teaching and export. A blank CalculiX project, a 100 x 10 x 10 mm block meshed in SALOME, held at its near
+# end; a frequency study run. Summary: checked by hand (the cantilever's first frequency, 1.875²/(2π) √(EI/ρAL⁴), the working
+# shown), a report written (report/report.md); Run: run.sh exported; the glossary's FEA terms on hover.
+action go.new
+wait-until page New case
+click new-prog:calculix
+wait 5
+action case.blank
+wait 3
+click blank-name
+key a ctrl
+type bar
+click blank-start#2
+wait 2
+click blank-size#0
+key a ctrl
+type 100
+click blank-size#1
+key a ctrl
+type 10
+click blank-size#2
+key a ctrl
+type 10
+wait 2
+click blank-create
+wait-until page Setup timeout 10
+wait-until widget fea-view timeout 240
+wait 20
+click fea-an#2
+wait 5
+click fea-addfix
+wait 10
+clickat fea-view 0.122 0.72
+wait 10
+click fea-pick#0
+wait 5
+assert text Ready: Natural frequencies
+click fea-run
+wait-until page Run timeout 10
+wait-until job finished timeout 300
+wait 30
+click fea-rc
+wait 5
+click fea-export-run
+wait 10
+assert file run.sh
+assert log run.sh q-continuum fea
+click nav:results
+wait-until page Results
+wait 30
+assert text Checked by hand
+assert text Cantilever: first natural frequency
+click fea-hand-wk
+wait 10
+screenshot $OUT/fea_hand.png
+click fea-report-go
+wait 30
+assert file report/report.md
+assert log report/report.md ## Checked by hand
+assert log report/report.md | Mode | Frequency (Hz)
+screenshot $OUT/fea_report.png

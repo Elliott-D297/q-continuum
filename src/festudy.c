@@ -17,6 +17,9 @@ const char *const FE_LD_NAME[LD__N] = { "force", "pressure", "gravity", "rotatio
 const char *const FE_TH_NAME[TH__N] = { "temperature", "flux", "convection", "radiation", "heatgen" };
 const char *const FE_DIR_NAME[DIR__N] = { "normal", "+x", "+y", "+z", "-x", "-y", "-z" };
 const char *const FE_AMP_NAME[AMP__N] = { "step", "ramp", "pulse" };
+const char *const FE_SOL_WORD[SOL__N] = { "auto", "spooles", "pardiso", "pastix", "iterative-scaling", "iterative-cholesky" };
+const char *const FE_SOL_NAME[SOL__N] = { "CalculiX's choice", "SPOOLES (direct)", "PARDISO (direct)", "PaStiX (direct)",
+                                          "Iterative, scaling", "Iterative, Cholesky" };
 
 #define SIGMA_MM 5.670374e-11        /* Stefan-Boltzmann in mW/(mm² K⁴)                                  */
 
@@ -31,6 +34,47 @@ void fe_study_default(FeStudy *s)
 
 bool fe_an_mechanical(int an) { return an != AN_HEAT; }
 bool fe_an_thermal(int an) { return an == AN_HEAT || an == AN_THERMSTRESS; }
+bool fe_an_eigen(int an) { return an == AN_FREQUENCY || an == AN_BUCKLE || an == AN_DYNAMIC || an == AN_HARMONIC; }
+bool fe_an_incremental(const FeStudy *s) { return s->analysis == AN_NONLINEAR || s->analysis == AN_HEAT || s->analysis == AN_THERMSTRESS; }
+
+/* the step's increments: what the study asked (inc, time) and the run controls, with the defaults each analysis had before B5 */
+void fe_study_incs(const FeStudy *s, FeIncs *o)
+{
+    memset(o, 0, sizeof *o);
+    const FeRunCtl *r = &s->run;
+    switch (s->analysis) {
+    case AN_NONLINEAR:
+        o->period = 1; o->first = s->inc > 0 ? s->inc : 0.1;
+        o->min = fmin(o->first, 1e-5); o->max = fmin(o->first * 2, 0.25); o->maxInc = 1000;
+        break;
+    case AN_HEAT: case AN_THERMSTRESS:
+        if (s->transient) { o->time = true; o->period = s->time > 0 ? s->time : 1; o->first = s->inc > 0 ? s->inc : o->period / 50; o->maxInc = 10000; }
+        else { o->period = 1; o->first = r->incMax > 0 ? fmin(1, r->incMax) : 1; o->maxInc = 100; }   /* steady: fractions of the load */
+        o->min = fmin(o->first, 1e-5 * o->period); o->max = o->period;                            /* CalculiX's own defaults */
+        break;
+    case AN_DYNAMIC:
+        o->time = true; o->period = s->time > 0 ? s->time : 0.01; o->first = s->inc > 0 ? s->inc : o->period / 400;
+        o->min = o->max = o->first; o->maxInc = 1000000;
+        break;
+    default: o->period = 1; o->first = 1; o->min = o->max = 1; o->maxInc = 1; return;
+    }
+    if (o->first > o->period) o->first = o->period;
+    if (r->incMin > 0) o->min = fmin(r->incMin, o->first);
+    if (r->incMax > 0) o->max = fmax(r->incMax, o->first);
+    if (o->max > o->period) o->max = o->period;
+    if (r->fixed || s->analysis == AN_DYNAMIC) o->min = o->max = o->first;
+    int need = (int)ceil(o->period / (o->min > 0 ? o->min : o->first) - 1e-9);   /* fixed: room for every increment */
+    if ((r->fixed || s->analysis == AN_DYNAMIC) && need + 10 > o->maxInc) o->maxInc = need + 10;
+    if (r->maxInc > 0) o->maxInc = r->maxInc;
+}
+
+const char *fe_solver_keyword(const FeStudy *s)
+{
+    static const char *const KW[SOL__N] = { "", "SPOOLES", "PARDISO", "PASTIX", "ITERATIVE SCALING", "ITERATIVE CHOLESKY" };
+    int k = s->run.solver >= 0 && s->run.solver < SOL__N ? s->run.solver : 0;
+    if (fe_an_eigen(s->analysis) && (k == SOL_ITSCALING || k == SOL_ITCHOLESKY)) return "";   /* the eigensolvers need a direct one */
+    return KW[k];
+}
 
 void fe_study_props(const FeStudy *s, FeMatProps *p)
 {
@@ -62,7 +106,7 @@ bool fe_study_load(const char *proj, FeStudy *s)
     char p[PL_PATH]; pl_join(p, sizeof p, proj, "study.ini");
     char *t = pl_read_file(p, NULL);
     if (!t) return false;
-    enum { S_NONE, S_PART, S_MAT, S_STUDY, S_FIX, S_LOAD, S_TH, S_REF } sec = S_NONE;
+    enum { S_NONE, S_PART, S_MAT, S_STUDY, S_FIX, S_LOAD, S_TH, S_REF, S_RUN } sec = S_NONE;
     for (char *l = t; l && *l; ) {
         char *e = strchr(l, '\n'); if (e) *e = 0;
         char *line = trim(l);
@@ -76,6 +120,7 @@ bool fe_study_load(const char *proj, FeStudy *s)
             else if (!strncasecmp(line, "[load]", 6) && s->nLoad < FE_MAXITEM) { sec = S_LOAD; s->nLoad++; s->load[s->nLoad - 1].dir = DIR_NORMAL; }
             else if (!strncasecmp(line, "[thermal]", 9) && s->nTh < FE_MAXITEM) { sec = S_TH; s->nTh++; s->th[s->nTh - 1].value2 = 293.15; }
             else if (!strncasecmp(line, "[refine]", 8) && s->nRef < FE_MAXREF) { sec = S_REF; s->nRef++; s->ref[s->nRef - 1].size = 1; }
+            else if (!strncasecmp(line, "[run]", 5)) sec = S_RUN;
             else sec = S_NONE;
             continue;
         }
@@ -125,6 +170,16 @@ bool fe_study_load(const char *proj, FeStudy *s)
             else if (!strcmp(k, "faces")) th->nf = faces_parse(v, th->face, FE_MAXFACES);
             else if (!strcmp(k, "value")) th->value = d;
             else if (!strcmp(k, "ambient")) th->value2 = d;
+        } else if (sec == S_RUN) {
+            FeRunCtl *r = &s->run;
+            if (!strcmp(k, "fixed")) r->fixed = atoi(v) != 0;
+            else if (!strcmp(k, "incMin")) r->incMin = d > 0 ? d : 0;
+            else if (!strcmp(k, "incMax")) r->incMax = d > 0 ? d : 0;
+            else if (!strcmp(k, "maxInc")) r->maxInc = atoi(v) > 0 ? atoi(v) : 0;
+            else if (!strcmp(k, "nlgeom")) r->smallDefl = atoi(v) == 0;
+            else if (!strcmp(k, "solver")) { int i = name_index(FE_SOL_WORD, SOL__N, v); r->solver = i < 0 ? SOL_AUTO : i; }
+            else if (!strcmp(k, "outEvery")) r->outEvery = atoi(v) > 0 ? atoi(v) : 0;
+            else if (!strcmp(k, "threads")) r->threads = atoi(v) > 0 && atoi(v) <= 1024 ? atoi(v) : 0;
         } else if (sec == S_REF) {
             FeRefine *r = &s->ref[s->nRef - 1];
             if (!strcmp(k, "faces")) r->nf = faces_parse(v, r->face, FE_MAXFACES);
@@ -172,6 +227,10 @@ bool fe_study_save(const char *proj, const FeStudy *s)
         faces_cat(&o, t->face, t->nf);
     }
     for (int i = 0; i < s->nRef; i++) { str_catf(&o, "\n[refine]\nsize = %.9g\nfaces = ", s->ref[i].size); faces_cat(&o, s->ref[i].face, s->ref[i].nf); }
+    const FeRunCtl *r = &s->run;                             /* plan B5: only when something differs from the defaults */
+    if (r->fixed || r->incMin > 0 || r->incMax > 0 || r->maxInc > 0 || r->smallDefl || r->solver || r->outEvery > 0 || r->threads > 0)
+        str_catf(&o, "\n[run]\nfixed = %d\nincMin = %.9g\nincMax = %.9g\nmaxInc = %d\nnlgeom = %d\nsolver = %s\noutEvery = %d\nthreads = %d\n",
+                 r->fixed, r->incMin, r->incMax, r->maxInc, !r->smallDefl, FE_SOL_WORD[r->solver], r->outEvery, r->threads);
     char p[PL_PATH]; pl_join(p, sizeof p, proj, "study.ini");
     bool ok = pl_write_file(p, o.s, o.len);
     str_free(&o);
@@ -655,15 +714,16 @@ bool fe_study_write(const FeStudy *s, const FeMesh *m, const char *proj, char *e
     unsigned char *held = calloc((size_t)m->n, 1);
     double *F = flag && held ? loads_of(s, m, NULL) : NULL;
     if (!F) { free(flag); free(held); str_free(&o); snprintf(err, (size_t)cap, "Not enough memory free to write the study"); return false; }
+    bool setFix[FE_MAXITEM] = { 0 }, setTh[FE_MAXITEM] = { 0 };   /* B5: the reaction totals printed per support */
     for (int i = 0; mech && i < s->nFix; i++) {
         int n = nodes_of(m, (char (*)[64])s->fix[i].face, s->fix[i].nf, flag, NULL);
         if (n < 0) { free(flag); free(held); free(F); str_free(&o); snprintf(err, (size_t)cap, "Not enough memory free to write the study"); return false; }
         char nm[16]; snprintf(nm, sizeof nm, "FIX%d", i + 1);
-        if (n) nset_write(&o, nm, m, flag);
+        if (n) { nset_write(&o, nm, m, flag); setFix[i] = true; }
     }
     for (int i = 0; therm && i < s->nTh; i++) {
         if (s->th[i].kind != TH_TEMP) continue;
-        if (nodes_of(m, (char (*)[64])s->th[i].face, s->th[i].nf, flag, NULL) > 0) { char nm[16]; snprintf(nm, sizeof nm, "TH%d", i + 1); nset_write(&o, nm, m, flag); }
+        if (nodes_of(m, (char (*)[64])s->th[i].face, s->th[i].nf, flag, NULL) > 0) { char nm[16]; snprintf(nm, sizeof nm, "TH%d", i + 1); nset_write(&o, nm, m, flag); setTh[i] = true; }
     }
     char p[PL_PATH]; pl_join(p, sizeof p, proj, "study_mesh.inp");
     bool ok = pl_write_file(p, o.s, o.len);
@@ -693,64 +753,78 @@ bool fe_study_write(const FeStudy *s, const FeMesh *m, const char *proj, char *e
     if (mech) supports(&w, &model, &bnd);
     if (an == AN_DYNAMIC) amplitude(s, &model);
 
-    const char *out_mech = "*NODE FILE\nU, RF\n*EL FILE\nS, E\n";
+    /* plan B5: the run controls. The step line (NLGEOM, INC=), the procedure's DIRECT and SOLVER=, its data line, and the output
+       every N increments with the reactions summed per support (and the heat through each held temperature) in study.dat */
+    FeIncs ic; fe_study_incs(s, &ic);
+    const FeRunCtl *rc = &s->run;
+    const char *skw = fe_solver_keyword(s);
+    char solv[48] = ""; if (skw[0]) snprintf(solv, sizeof solv, ", SOLVER=%s", skw);
+    bool fixedInc = rc->fixed && fe_an_incremental(s);
+    bool minmax = an == AN_NONLINEAR || rc->incMin > 0 || rc->incMax > 0;
+    char every[32] = ""; if (rc->outEvery > 1) snprintf(every, sizeof every, ", FREQUENCY=%d", rc->outEvery);
+    char incs[160];                                          /* the data line of *STATIC / *HEAT TRANSFER / *COUPLED */
+    if (fixedInc || !minmax) snprintf(incs, sizeof incs, "%.6g, %.6g\n", ic.first, ic.period);
+    else snprintf(incs, sizeof incs, "%.6g, %.6g, %.6g, %.6g\n", ic.first, ic.period, ic.min, ic.max);
+    char stepl[64]; snprintf(stepl, sizeof stepl, "*STEP%s, INC=%d\n", an == AN_NONLINEAR && !rc->smallDefl ? ", NLGEOM" : "", ic.maxInc);
+    Str totals; str_init(&totals);
+    for (int i = 0; mech && an != AN_FREQUENCY && an != AN_BUCKLE && an != AN_DYNAMIC && an != AN_HARMONIC && i < s->nFix; i++)
+        if (setFix[i]) str_catf(&totals, "*NODE PRINT, NSET=FIX%d, TOTALS=ONLY, GLOBAL=YES%s\nRF\n", i + 1, every);
+    for (int i = 0; therm && i < s->nTh; i++) if (setTh[i]) str_catf(&totals, "*NODE PRINT, NSET=TH%d, TOTALS=ONLY%s\nRFL\n", i + 1, every);
+    const char *tot = totals.s ? totals.s : "";
     switch (an) {
     case AN_STATIC:
-        str_cat(&step, "*STEP\n*STATIC\n");
+        str_catf(&step, "*STEP\n*STATIC%s\n", solv);
         if (bnd.s) { str_cat(&step, "*BOUNDARY\n"); str_cat(&step, bnd.s); }
         cloads(&w, &step, NULL); body_loads(s, &step, NULL);
-        str_cat(&step, out_mech);
+        str_cat(&step, "*NODE FILE\nU, RF\n*EL FILE\nS, E\n");
+        str_cat(&step, tot);
         str_cat(&step, "*END STEP\n");
         break;
-    case AN_NONLINEAR: {
-        double inc = s->inc > 0 ? s->inc : 0.1;
-        str_catf(&step, "*STEP, NLGEOM, INC=1000\n*STATIC\n%.6g, 1., %.6g, %.6g\n", inc, fmin(inc, 1e-5), fmin(inc * 2, 0.25));
+    case AN_NONLINEAR:
+        str_catf(&step, "%s*STATIC%s%s\n%s", stepl, fixedInc ? ", DIRECT" : "", solv, incs);
         if (bnd.s) { str_cat(&step, "*BOUNDARY\n"); str_cat(&step, bnd.s); }
         cloads(&w, &step, NULL); body_loads(s, &step, NULL);
-        str_cat(&step, "*NODE FILE\nU, RF\n*EL FILE\nS, E, PEEQ\n*END STEP\n");
+        str_catf(&step, "*NODE FILE%s\nU, RF\n*EL FILE%s\nS, E, PEEQ\n%s*END STEP\n", every, every, tot);
         break;
-    }
     case AN_FREQUENCY:
-        str_catf(&step, "*STEP\n*FREQUENCY, STORAGE=YES\n%d\n", s->modes > 0 ? s->modes : 10);
+        str_catf(&step, "*STEP\n*FREQUENCY%s, STORAGE=YES\n%d\n", solv, s->modes > 0 ? s->modes : 10);
         if (bnd.s) { str_cat(&step, "*BOUNDARY\n"); str_cat(&step, bnd.s); }
         str_cat(&step, "*NODE FILE\nU\n*EL FILE\nS\n*END STEP\n");
         break;
     case AN_BUCKLE:
-        str_catf(&step, "*STEP\n*BUCKLE\n%d, 0.01\n", s->modes > 0 ? (s->modes < 10 ? s->modes : 5) : 5);
+        str_catf(&step, "*STEP\n*BUCKLE%s\n%d, 0.01\n", solv, s->modes > 0 ? (s->modes < 10 ? s->modes : 5) : 5);
         if (bnd.s) { str_cat(&step, "*BOUNDARY\n"); str_cat(&step, bnd.s); }
         cloads(&w, &step, NULL); body_loads(s, &step, NULL);
         str_cat(&step, "*NODE FILE\nU\n*END STEP\n");
         break;
     case AN_HEAT:
     case AN_THERMSTRESS: {
-        double T = s->time > 0 ? s->time : 1, inc = s->inc > 0 ? s->inc : T / 50;
-        if (an == AN_HEAT) {
-            if (s->transient) str_catf(&step, "*STEP, INC=10000\n*HEAT TRANSFER\n%.6g, %.6g\n", inc, T);
-            else str_cat(&step, "*STEP\n*HEAT TRANSFER, STEADY STATE\n1., 1.\n");
-        } else {
-            if (s->transient) str_catf(&step, "*STEP, INC=10000\n*COUPLED TEMPERATURE-DISPLACEMENT\n%.6g, %.6g\n", inc, T);
-            else str_cat(&step, "*STEP\n*COUPLED TEMPERATURE-DISPLACEMENT, STEADY STATE\n1., 1.\n");
+        const char *proc = an == AN_HEAT ? "*HEAT TRANSFER" : "*COUPLED TEMPERATURE-DISPLACEMENT";
+        if (s->transient) str_catf(&step, "%s%s%s%s\n%s", stepl, proc, fixedInc ? ", DIRECT" : "", solv, incs);
+        else if (!fixedInc && !minmax && !rc->maxInc && ic.first >= 1) str_catf(&step, "*STEP\n%s, STEADY STATE%s\n1., 1.\n", proc, solv);   /* as before B5 */
+        else str_catf(&step, "%s%s, STEADY STATE%s%s\n%s", stepl, proc, fixedInc ? ", DIRECT" : "", solv, incs);
+        if (an == AN_THERMSTRESS) {
             if (bnd.s) { str_cat(&step, "*BOUNDARY\n"); str_cat(&step, bnd.s); }
             cloads(&w, &step, NULL); body_loads(s, &step, NULL);
         }
         thermal(&w, &step, mesh_volume(m));
-        if (an == AN_HEAT) str_cat(&step, "*NODE FILE\nNT, RFL\n*EL FILE\nHFL\n*END STEP\n");
-        else str_cat(&step, "*NODE FILE\nU, RF, NT\n*EL FILE\nS, E, HFL\n*END STEP\n");
+        if (an == AN_HEAT) str_catf(&step, "*NODE FILE%s\nNT, RFL\n*EL FILE%s\nHFL\n%s*END STEP\n", every, every, tot);
+        else str_catf(&step, "*NODE FILE%s\nU, RF, NT\n*EL FILE%s\nS, E, HFL\n%s*END STEP\n", every, every, tot);
         break;
     }
     case AN_DYNAMIC:
     case AN_HARMONIC: {
         int nm = s->modes > 0 ? s->modes : 10;
-        str_catf(&step, "*STEP\n*FREQUENCY, STORAGE=YES\n%d\n", nm);
+        str_catf(&step, "*STEP\n*FREQUENCY%s, STORAGE=YES\n%d\n", solv, nm);
         if (bnd.s) { str_cat(&step, "*BOUNDARY\n"); str_cat(&step, bnd.s); }
         str_cat(&step, "*NODE FILE\nU\n*END STEP\n");
         if (an == AN_DYNAMIC) {
-            double T = s->time > 0 ? s->time : 0.01, inc = s->inc > 0 ? s->inc : T / 400;
-            int every = (int)ceil(T / inc / 200);                               /* about 200 frames written */
-            str_catf(&step, "*STEP, INC=1000000\n*MODAL DYNAMIC\n%.6g, %.6g\n", inc, T);
+            int ev = rc->outEvery > 0 ? rc->outEvery : (int)ceil(ic.period / ic.first / 200);   /* about 200 frames written */
+            if (ev < 1) ev = 1;
+            str_catf(&step, "*STEP, INC=%d\n*MODAL DYNAMIC\n%.6g, %.6g\n", ic.maxInc, ic.first, ic.period);
             str_catf(&step, "*MODAL DAMPING\n1, %d, %.6g\n", nm, s->damping);
             cloads(&w, &step, "LOADT"); body_loads(s, &step, "LOADT");
-            str_catf(&step, "*NODE FILE, FREQUENCY=%d\nU\n*EL FILE, FREQUENCY=%d\nS\n*END STEP\n", every < 1 ? 1 : every, every < 1 ? 1 : every);
+            str_catf(&step, "*NODE FILE, FREQUENCY=%d\nU\n*EL FILE, FREQUENCY=%d\nS\n*END STEP\n", ev, ev);
         } else {
             str_catf(&step, "*STEP\n*STEADY STATE DYNAMICS\n%.6g, %.6g, %d\n", s->fLo, s->fHi, s->nPts > 1 ? s->nPts : 20);
             str_catf(&step, "*MODAL DAMPING\n1, %d, %.6g\n", nm, s->damping);
@@ -761,6 +835,7 @@ bool fe_study_write(const FeStudy *s, const FeMesh *m, const char *proj, char *e
     }
     default: break;
     }
+    str_free(&totals);
     free(F); free(flag); free(held); str_free(&bnd);
     Str all; str_init(&all);
     str_cat(&all, model.s ? model.s : ""); str_cat(&all, step.s ? step.s : "");

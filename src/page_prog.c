@@ -1585,6 +1585,21 @@ void page_prog_results(Rectangle r)
         ui_scroll_end(sc, y - top + 100);
         return;
     }
+    if (prog() == PROG_CALCULIX && fea_is_study(c->s.path)) {   /* a part study: Summary, or the Visualization page (plan B6) */
+        static const char *tabs[2] = { "Summary", "Visualization" };
+        int shown = A.resultsTab == 1 ? 1 : 0; float th;
+        if (ui_tabs(ui_id("res-tabs"), x, y, tabs, 2, &shown, &th)) A.resultsTab = shown;
+        ui_divider(x, y + th, w);
+        y += th + 18;
+        if (A.resultsTab == 1) {
+            float vx = r.x + PAGE_PAD, vw = r.width - 2 * PAGE_PAD, vh = fmaxf(400, r.height - (y - top) - 24);
+            y += viz_page(c, vx, y, vw, vh);
+            ui_scroll_end(sc, y - top + 20);
+            return;
+        }
+        y += fea_report_panel(c->s.path, x, y, w);
+        y += fea_sweeps_panel(c->s.path, x, y, w);   /* studies of the part (B7), above the 3-D view (which takes the wheel) */
+    }
     if (prog() == PROG_CALCULIX) y += fea_results_panel(x, y, w);     /* a part study: the deformed part in 3-D (FEA_PLAN F3) */
     if (prog() == PROG_CALCULIX) y += ccx_results_panel(c, x, y, w);   /* the answer, in the app (C2) */
     /* the particle viewer first */

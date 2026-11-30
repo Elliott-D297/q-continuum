@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "app.h"
+#include "fea_int.h"
 #include "allrun.h"
 #include "teach.h"
 #include "intro.h"
@@ -1839,11 +1840,14 @@ static int cli_main(int argc, char **argv)
 int main(int argc, char **argv)
 {
     if (argc >= 3 && (!strcmp(argv[1], "allrun") || !strcmp(argv[1], "mesh") || !strcmp(argv[1], "run"))) return cli_main(argc, argv);
+    if (argc >= 3 && !strcmp(argv[1], "fea")) return fea_cli_main(argc, argv);   /* a part study: mesh, write, run, report (plan B8) */
     if (argc >= 2 && (!strcmp(argv[1], "help") || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
         printf("Q-Continuum %s\n\n  q-continuum [case]              the app (opening that case)\n"
                "  q-continuum allrun <case> [np]  write Allrun and Allclean: the mesh as last made, then the run on np processes\n"
                "  q-continuum mesh <case>         make the mesh again as the app last made it\n"
-               "  q-continuum run <case> [np]     write Allrun and run it\n", QC_VERSION);
+               "  q-continuum run <case> [np]     write Allrun and run it\n"
+               "  q-continuum fea <project> [--mesh] [--no-run] [--threads N]\n"
+               "                                  a CalculiX part study: mesh it (when needed), write study.inp, run, write report.md\n", QC_VERSION);
         return 0;
     }
     fast_gpu_copies(argv);

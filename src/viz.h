@@ -34,6 +34,10 @@ typedef struct {
 } VzMesh;
 
 bool vz_mesh_load(VzMesh *m, const char *polyMeshDir);
+/* a mesh filled in memory (pt, fOff, fIdx, own, nei, nInternal, nCells, patches): its geometry, adjacency and search grid
+   made, ok set; false (and freed, err said) when memory runs out. vz_mesh_move gives it new point positions */
+bool vz_mesh_finish(VzMesh *m);
+bool vz_mesh_move(VzMesh *m, const double *pt);
 void vz_mesh_free(VzMesh *m);
 int  vz_patch_of_face(const VzMesh *m, long f);      /* -1 for an internal face */
 

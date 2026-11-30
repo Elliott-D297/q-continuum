@@ -93,7 +93,7 @@ static bool run(const FeStudy *s, const char *name)
     pl_remove_tree(d); pl_mkdirs(d);
     char err[300];
     if (!fe_study_write(s, &M, d, err, sizeof err)) { printf("FAIL  %s: %s\n", name, err); fails++; return false; }
-    char cmd[PL_PATH * 2]; snprintf(cmd, sizeof cmd, "cd '%s' && OMP_NUM_THREADS=2 ccx study > log.ccx 2>&1", d);
+    char cmd[PL_PATH * 2]; snprintf(cmd, sizeof cmd, "cd '%s' && OMP_NUM_THREADS=2 CCX_NPROC_EQUATION_SOLVER=1 ccx study > log.ccx 2>&1", d);
     if (system(cmd)) { printf("FAIL  %s: ccx failed (%s/log.ccx)\n", name, d); fails++; return false; }
     if (!log_clean(name)) { printf("FAIL  %s: CalculiX objected (%s/log.ccx)\n", name, d); fails++; return false; }
     return true;
@@ -196,6 +196,7 @@ static void cfd_case(const char *cs)
 
 int main(int argc, char **argv)
 {
+    setenv("CCX_NPROC_EQUATION_SOLVER", "1", 1);   /* SPOOLES on one thread: threaded, this ccx solves wrongly now and then */
     if (argc < 2) { printf("usage: test_fea_an <scratch>\n"); return 2; }
     if (system("command -v ccx >/dev/null 2>&1")) { printf("SKIP: no ccx on the PATH\n"); return 77; }
     pl_join(Dir, sizeof Dir, argv[1], "fea_an"); pl_remove_tree(Dir); pl_mkdirs(Dir);
@@ -458,7 +459,7 @@ int main(int argc, char **argv)
         {
             char d[PL_PATH], err[300]; pl_join(d, sizeof d, Dir, "rc_maxinc"); pl_remove_tree(d); pl_mkdirs(d);
             fe_study_write(&s, &M, d, err, sizeof err);
-            char cmd[PL_PATH * 2]; snprintf(cmd, sizeof cmd, "cd '%s' && OMP_NUM_THREADS=2 ccx study > log.ccx 2>&1", d);
+            char cmd[PL_PATH * 2]; snprintf(cmd, sizeof cmd, "cd '%s' && OMP_NUM_THREADS=2 CCX_NPROC_EQUATION_SOLVER=1 ccx study > log.ccx 2>&1", d);
             int rc = system(cmd); (void)rc;
             char *t = file_of("rc_maxinc", "log.ccx"); char line[300] = "";
             const char *q = t ? strstr(t, "*ERROR") : NULL; if (q) sscanf(q, "%299[^\n]", line);
@@ -582,7 +583,7 @@ int main(int argc, char **argv)
             FeStudy v; fe_study_load(vd, &v);
             char cmd[PL_PATH * 2];
             if (!fe_study_write(&v, &M, vd, err, sizeof err)) { all = false; break; }
-            snprintf(cmd, sizeof cmd, "cd '%s' && OMP_NUM_THREADS=2 ccx study > log.calculix.study 2>&1", vd);
+            snprintf(cmd, sizeof cmd, "cd '%s' && OMP_NUM_THREADS=2 CCX_NPROC_EQUATION_SOLVER=1 ccx study > log.calculix.study 2>&1", vd);
             if (system(cmd)) { all = false; break; }
             if (!fe_sweep_result(vd, &res[i])) all = false;
         }
@@ -596,7 +597,7 @@ int main(int argc, char **argv)
             FeStudy v; fe_study_load(vd, &v);
             char cmd[PL_PATH * 2];
             if (!fe_study_write(&v, &M, vd, err, sizeof err)) { all = false; break; }
-            snprintf(cmd, sizeof cmd, "cd '%s' && OMP_NUM_THREADS=2 ccx study > log.calculix.study 2>&1", vd);
+            snprintf(cmd, sizeof cmd, "cd '%s' && OMP_NUM_THREADS=2 CCX_NPROC_EQUATION_SOLVER=1 ccx study > log.calculix.study 2>&1", vd);
             if (system(cmd) || !fe_sweep_result(vd, &rm[i])) all = false;
         }
         double want = CCX_LIB[0].E / CCX_LIB[2].E;
@@ -620,6 +621,16 @@ int main(int argc, char **argv)
             char wt[4000] = ""; if (hok) wk_text(&h.wk, wt, sizeof wt);
             CHECK(hok && fabs(diff) < 4 && strlen(wt) > 100, "hand check, %s: by hand %.5g %s, CalculiX %.5g (%+.2f %%), the working %zu characters",
                   hok ? h.title : C[c].dir, hok ? h.hand : 0, hok ? h.unit : "", hok ? h.fe : 0, diff, strlen(wt));
+        }
+        /* the cantilever with 100 N spread along its top: q L^4 / (8 E I) */
+        {
+            FeStudy s; fe_study_default(&s); s.analysis = AN_STATIC; fix(&s, FX_FIXED, X0); load(&s, LD_FORCE, ZH, 100, DIR_NORMAL);
+            if (run(&s, "hand_spread")) {
+                char d[PL_PATH]; pl_join(d, sizeof d, Dir, "hand_spread");
+                FeReport r; FeHand h; bool ok = fe_report_make(d, &s, &M, &r) && fe_hand_check(&s, &M, &r, &h);
+                double want = 1.0 * pow(LX, 4) / (8 * E * I), diff = ok ? (h.fe - h.hand) / h.hand * 100 : 999;
+                CHECK(ok && fabs(h.hand - want) < 1e-9 && fabs(diff) < 4, "hand check, %s: by hand %.5f mm, CalculiX %.5f (%+.2f %%)", ok ? h.title : "spread load", ok ? h.hand : 0, ok ? h.fe : 0, diff);
+            }
         }
         /* a part that isn't a plain bar (held on a side face too) has none */
         FeStudy s; fe_study_default(&s); s.analysis = AN_STATIC; fix(&s, FX_FIXED, X0); fix(&s, FX_ROLLER, Y0); load(&s, LD_FORCE, XL, 100, DIR_MZ);

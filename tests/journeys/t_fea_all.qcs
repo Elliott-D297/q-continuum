@@ -1,0 +1,194 @@
+# Improvement plan B10: every analysis from an STL, end to end. A 100 x 10 x 10 mm bar uploaded as an STL (tools/make_bar_stl.sh),
+# meshed in SALOME; held at its near end; then in turn: static (a force on the top, checked by hand), nonlinear, natural
+# frequencies (checked by hand), buckling (the far end pushed along the bar, checked by hand), heat, thermal stress, dynamic and
+# frequency response; each run, and its Results summary looked at.
+shell bash "$QC_TESTS/tools/make_bar_stl.sh" $SB/bar.stl
+action go.new
+wait-until page New case
+click new-prog:calculix
+wait 5
+click label:A part from a file
+wait 5
+click np-part-path
+type $SB/bar.stl
+wait 5
+click clone-go
+wait-until page Setup timeout 10
+wait-until widget fea-view timeout 240
+wait 30
+# held at the near end (Face 5), 100 N on the top (Face 3), picked by name (the face chips: the far end is out of view)
+click fea-addfix
+wait 10
+click fea-chip#4
+wait 10
+click fea-pick#0
+wait 5
+click fea-addload#0
+wait 10
+click fea-chip#2
+wait 10
+click fea-pick#100
+wait 5
+note 1 static
+assert text Ready: Static stress
+click fea-run
+wait-until page Run timeout 10
+wait-until job finished timeout 300
+wait 30
+click nav:results
+wait-until page Results
+wait 30
+assert text Largest von Mises stress
+assert text They balance the loads
+assert text Cantilever under a spread load: tip deflection
+screenshot $OUT/all_1_static.png
+note 2 nonlinear
+click nav:setup
+wait-until page Setup
+wait 10
+click fea-an-change
+wait 3
+click fea-an#1
+wait 5
+click fea-run
+wait-until page Run timeout 10
+wait-until job finished timeout 300
+wait 30
+assert widget ccx-chart#0
+screenshot $OUT/all_2_nonlinear_run.png
+click nav:results
+wait-until page Results
+wait 30
+assert text Largest von Mises stress
+note 3 frequency
+click nav:setup
+wait-until page Setup
+wait 10
+click fea-an-change
+wait 3
+click fea-an#2
+wait 5
+click fea-run
+wait-until page Run timeout 10
+wait-until job finished timeout 300
+wait 30
+click nav:results
+wait-until page Results
+wait 30
+assert text Natural frequencies
+assert text Cantilever: first natural frequency
+screenshot $OUT/all_3_frequency.png
+note 4 buckling: the top force off, the far end pushed along the bar
+click nav:setup
+wait-until page Setup
+wait 10
+click fea-an-change
+wait 3
+click fea-an#3
+wait 5
+click fea-del#100
+wait 5
+click fea-addload#0
+wait 10
+click fea-chip#5
+wait 10
+click fea-pick#100
+wait 5
+assert text Ready: Buckling
+click fea-run
+wait-until page Run timeout 10
+wait-until job finished timeout 300
+wait 30
+click nav:results
+wait-until page Results
+wait 30
+assert text Column: Euler buckling
+screenshot $OUT/all_4_buckling.png
+note 5 heat: the far end held at 373 K, convection off the near end
+click nav:setup
+wait-until page Setup
+wait 10
+click fea-an-change
+wait 3
+click fea-an#4
+wait 5
+click fea-addth#0
+wait 5
+click fea-chip#5
+wait 10
+click fea-pick#200
+wait 5
+click fea-addth#2
+wait 5
+click fea-chip#4
+wait 10
+click fea-pick#201
+wait 5
+assert text Ready: Heat conduction
+click fea-run
+wait-until page Run timeout 10
+wait-until job finished timeout 300
+wait 30
+click nav:results
+wait-until page Results
+wait 30
+assert text Temperature from
+screenshot $OUT/all_5_heat.png
+note 6 thermal stress
+click nav:setup
+wait-until page Setup
+wait 10
+click fea-an-change
+wait 3
+click fea-an#5
+wait 5
+click fea-run
+wait-until page Run timeout 10
+wait-until job finished timeout 300
+wait 30
+click nav:results
+wait-until page Results
+wait 30
+assert text Largest von Mises stress
+assert text Temperature from
+screenshot $OUT/all_6_thermal.png
+note 7 dynamic
+click nav:setup
+wait-until page Setup
+wait 10
+click fea-an-change
+wait 3
+click fea-an#6
+wait 5
+click fea-run
+wait-until page Run timeout 10
+wait-until job finished timeout 300
+wait 30
+click nav:results
+wait-until page Results
+wait 30
+assert text Peak displacement
+screenshot $OUT/all_7_dynamic.png
+note 8 frequency response
+click nav:setup
+wait-until page Setup
+wait 10
+click fea-an-change
+wait 3
+click fea-an#7
+wait 5
+click fea-run
+wait-until page Run timeout 10
+wait-until job finished timeout 300
+wait 30
+click nav:results
+wait-until page Results
+wait 30
+assert text Peak displacement
+screenshot $OUT/all_8_harmonic.png
+click res-tabs#1
+wait 60
+assert text Displacement
+screenshot $OUT/all_8_harmonic_viz.png
+click res-tabs#0
+wait 5

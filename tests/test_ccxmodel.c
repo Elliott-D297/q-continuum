@@ -19,6 +19,7 @@ static const ProgTemplate *tmpl(const char *id)
 
 int main(int argc, char **argv)
 {
+    setenv("CCX_NPROC_EQUATION_SOLVER", "1", 1);   /* SPOOLES on one thread: threaded, this ccx solves wrongly now and then */
     if (argc < 2) { printf("usage: test_ccxmodel <scratch>\n"); return 2; }
     char d[PL_PATH], err[300]; pl_join(d, sizeof d, argv[1], "ccxmodel");
     pl_remove_tree(d); pl_mkdirs(d);

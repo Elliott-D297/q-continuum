@@ -12,7 +12,8 @@ every analysis is tested against. The plan and its log are in `docs/IMPROVEMENT_
 2. **Setup**
    - **What do you want to find out?** Eight questions, each an analysis (below).
    - **Material:** ten library materials (steel, stainless, aluminium, titanium ...), or Edit values for your own.
-   - **Supports, loads, heat:** Pick faces, then click them in the 3-D view. A face picked twice is taken off.
+   - **Supports, loads, heat:** Pick faces, then click them in the 3-D view, or click their names in the row of face chips
+     under the item (the faces the view hides: a far end, an inside face). A face picked twice is taken off.
    - **Mesh:** element size and order, finer elements on picked faces (a fillet, a hole), the mesh's quality and the
      thinnest wall with the elements across it.
    - **Checks:** what would spoil the run, each with a fix: the part free to slide or turn (the run is stopped), the unit
@@ -55,6 +56,12 @@ A one-line summary of how CalculiX will go through the step; **Change** opens:
 - **Solver:** the ones this `ccx` has. Ubuntu's CalculiX 2.21 is built with SPOOLES and the two iterative solvers only;
   the app reads the `ccx` binary for CalculiX's own "the X library is not linked" text, so PARDISO and PaStiX appear when
   they are there. The eigensolvers (frequency, buckling) take a direct solver only.
+- **Threads** (the Run page's count, kept with the study) speed up building the stiffness and computing the stresses.
+  SPOOLES itself always runs on one thread (`CCX_NPROC_EQUATION_SOLVER=1`): **Ubuntu's ccx 2.21 with SPOOLES on 4 threads
+  returns a wrong answer now and then**, found 2026-11-30 on the bar's static study: 2 runs in 40 gave 27.8 and 2070.7 MPa
+  instead of 28.8, with the reactions still balancing the load, so no check could tell; with the solver on one thread
+  (and the rest on 4) 0 in 40, as on 1 thread throughout. The spurious modes seen on 4 threads in 2026-11 were the same.
+  Set `CCX_NPROC_EQUATION_SOLVER` yourself to risk it.
 - **Results every N increments**, and the reactions per support (and heat per held temperature) in `study.dat`.
 - **Export run.sh:** the study from a terminal (below).
 
@@ -137,6 +144,13 @@ CalculiX: 0.1904 mm (−0.06 %). The root's bending stress F L (h/2) / I = 60 MP
 *Solution:* the true stress is the force over the area now, 280 × λ with λ the stretch; on the plastic curve
 σ = 250 + H εp with H = (400 − 250) / (0.21 − 400/E). CalculiX: 299.89 MPa against 280 λ = 300.06 MPa, and its plastic
 strain on the curve gives 299.89 MPa exactly. With NLGEOM off the stress is F / A₀ = **280.00 MPa**.
+
+### Static: a cantilever under a load spread along it
+
+*Given:* F = 100 N pushing evenly on the top face, L = 100 mm, b = h = 10 mm.
+*Find:* the tip deflection.
+*Solution:* q = F / L = 1 N/mm; δ = q L⁴ / (8 E I) = 1 × 100⁴ / (8 × 210 000 × 833.3) = **0.07143 mm**. CalculiX: 0.07135 mm
+(−0.11 %); on the bar uploaded as an STL and meshed in SALOME (journey t_fea_all), 0.07163 mm.
 
 ### Natural frequencies: a cantilever
 

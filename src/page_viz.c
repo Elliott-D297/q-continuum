@@ -12,6 +12,7 @@
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <math.h>
+#include <stdint.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,10 @@
 #include "rlgl.h"
 #include "simsetup.h"
 #include "viz.h"
+#include "vizfe.h"
+#include "ccxfrd.h"
+#include "femesh.h"
+#include "festudy.h"
 #include "vizcolor.h"
 
 /* ================================================================ the scene */
@@ -101,6 +106,12 @@ static struct {
     double rescanAt;                  /* the times and fields looked at again every couple of seconds (a run going on) */
     long long meshSig;                /* constant/polyMesh/owner as it was read                 */
     double rho;
+    /* a part study (plan B6): the mesh from part.qcmesh, study.frd's frames as the times, its fields read from the frames */
+    bool   fe; CcxFrdIndex fx; long long frdSig, partSig; int frame[256];
+    int   *fmap, fmapN, *fmapNew, fmapNewN;                /* node id -> point */
+    double *base;                     /* the undeformed points                                  */
+    bool   defOn, anim; double defScale, defApplied, animPh; int defFrame;   /* defScale 0: automatic */
+    int    an; bool feTime; double yield;
     Disp   d[MAX_DISP]; int nd, sel;
     /* views */
     Orbit  O[2]; int nViews; bool linked, persp, fitted[2], touched[2];
@@ -157,8 +168,11 @@ static int list_times(const char *dir, TimeDir *out, int n, int max, bool proc)
     return n;
 }
 
+static void fe_scan_times(void);
+static void fe_scan_fields(void);
 static void scan_times(void)
 {
+    if (V.fe) { fe_scan_times(); return; }
     TimeDir t[256];
     int n = list_times(V.path, t, 0, 256, false);
     char p0[PL_PATH]; pl_join(p0, sizeof p0, V.path, "processor0");
@@ -171,6 +185,7 @@ static void scan_times(void)
 
 static void scan_fields(void)
 {
+    if (V.fe) { fe_scan_fields(); return; }
     V.nFields = 0;
     if (V.ti < 0) return;
     char rel[64], d[PL_PATH];
@@ -236,8 +251,14 @@ static VzField *field_of(const char *name)
     if (V.nCache >= 24) { worker_wait(); cache_clear(); }
     int slot = V.nCache++;
     pl_strlcpy(V.cache[slot].name, name, sizeof V.cache[slot].name); pl_strlcpy(V.cache[slot].time, t, sizeof V.cache[slot].time);
-    V.cache[slot].sig = field_sig(t, V.timeProc[V.ti], name);
-    if (V.timeProc[V.ti]) {
+    V.cache[slot].sig = V.fe ? V.frdSig : field_sig(t, V.timeProc[V.ti], name);
+    if (V.fe) {
+        int k = ccx_field_by_name(name);
+        char fp[PL_PATH]; pl_join(fp, sizeof fp, V.path, "study.frd");
+        float *v = k >= 0 && V.fmap ? ccx_frame_field(fp, &V.fx.f[V.frame[V.ti]], k, V.fmap, V.fmapN, (int)V.m.nPoints, V.yield) : NULL;
+        V.cache[slot].ok = v && vz_field_nodal(&V.cache[slot].f, &V.m, v, CCX_FIELD[k].nc, name, CCX_FIELD[k].unit);
+        free(v);
+    } else if (V.timeProc[V.ti]) {
         V.cache[slot].ok = V.m.nProc > 0 && vz_field_load_procs(&V.cache[slot].f, &V.m, V.path, t, name);
         if (!V.m.nProc && V.m.err[0]) ui_toast(TOAST_ERR, "%s", V.m.err);
     } else V.cache[slot].ok = vz_field_load(&V.cache[slot].f, &V.m, V.path, t, name);
@@ -296,17 +317,64 @@ static int choices(Choice *c, int max, bool solid, bool vectorsOnly)
     return n;
 }
 
+/* ================================================================ a part study's frames (plan B6) */
+static long long fe_sig(const char *p) { struct stat st; return stat(p, &st) ? 0 : (long long)st.st_mtime * 1000003LL + (long long)st.st_size; }
+/* a frame's name in the time list: unique (the cache keys on it) and what it is (a mode and its frequency, a time, a load) */
+static void fe_label(int i, const CcxFrame *f, char *o, size_t cap)
+{
+    if (f->type == 2) snprintf(o, cap, "Mode %d: %.4g Hz", f->num, f->value);
+    else if (f->type == 4) { if (f->value == 0) snprintf(o, cap, "%d: the load", i + 1); else snprintf(o, cap, "Buckling %d: x%.4g", f->num, f->value); }
+    else if (f->type == 1) snprintf(o, cap, V.an == AN_HARMONIC ? "%d: %.5g Hz" : "%d: t %.4g s", i + 1, f->value);
+    else if (V.feTime) snprintf(o, cap, "%d: t %.4g s", i + 1, f->value);
+    else if (V.an == AN_STATIC || V.an == AN_HEAT || V.an == AN_THERMSTRESS) snprintf(o, cap, "%d: result", i + 1);
+    else snprintf(o, cap, "%d: load %.3g", i + 1, f->value);
+}
+static void fe_scan_times(void)
+{
+    char fp[PL_PATH]; pl_join(fp, sizeof fp, V.path, "study.frd");
+    long long sg = fe_sig(fp);
+    if (sg != V.frdSig || !V.fx.nFrames) { ccx_frd_index_free(&V.fx); V.frdSig = sg; if (sg) ccx_frd_index(fp, &V.fx); }
+    /* at most 256 frames listed: evenly spaced, the last always (a long dynamic run) */
+    int n = V.fx.nFrames, k = n <= 256 ? n : 256;
+    V.nTimes = k;
+    for (int i = 0; i < k; i++) {
+        int f = n <= 256 ? i : (int)((long)i * (n - 1) / (k - 1));
+        V.frame[i] = f; V.timeProc[i] = false;
+        fe_label(f, &V.fx.f[f], V.times[i], sizeof V.times[i]);
+    }
+    if (V.ti >= V.nTimes || V.ti < 0) V.ti = k && V.fx.f[V.frame[0]].type == 2 ? 0 : V.nTimes - 1;   /* modes: the lowest first */
+}
+static void fe_scan_fields(void)
+{
+    V.nFields = 0;
+    if (V.ti < 0 || V.ti >= V.nTimes) return;
+    int ks[FF__N], n = ccx_frame_fields(&V.fx.f[V.frame[V.ti]], V.yield, ks);
+    for (int i = 0; i < n && V.nFields < 64; i++) { pl_strlcpy(V.fields[V.nFields], CCX_FIELD[ks[i]].name, sizeof V.fields[0]); V.fieldNc[V.nFields++] = CCX_FIELD[ks[i]].nc; }
+}
+
 /* ================================================================ the mesh, on a thread */
 static void *load_thread(void *arg)
 {
     char *cs = arg, dir[PL_PATH], p0[PL_PATH];
-    pl_join(dir, sizeof dir, cs, "constant/polyMesh");
-    VzMesh m; vz_mesh_load(&m, dir);
-    pl_join(p0, sizeof p0, cs, "processor0");
-    if (m.ok && pl_is_dir(p0)) vz_mesh_procs(&m, cs);          /* a parallel run's maps, for times only the processors hold */
+    VzMesh m; int *map = NULL, mapN = 0;
+    if (V.fe) {                                               /* a part study: its elements as cells (plan B6) */
+        FeMesh fm; char err[200], mp[PL_PATH]; pl_join(mp, sizeof mp, cs, "part.qcmesh");
+        if (femesh_load(mp, &fm, err, sizeof err)) {
+            vz_mesh_fe(&m, &fm);
+            for (int i = 0; i < fm.n; i++) if (fm.id[i] + 1 > mapN) mapN = fm.id[i] + 1;
+            map = malloc(sizeof(int) * (size_t)(mapN + 1));
+            if (map) { for (int i = 0; i < mapN; i++) map[i] = -1; for (int i = 0; i < fm.n; i++) if (fm.id[i] >= 0) map[fm.id[i]] = i; }
+            femesh_free(&fm);
+        } else { memset(&m, 0, sizeof m); snprintf(m.err, sizeof m.err, "%s", err); }
+    } else {
+        pl_join(dir, sizeof dir, cs, "constant/polyMesh");
+        vz_mesh_load(&m, dir);
+        pl_join(p0, sizeof p0, cs, "processor0");
+        if (m.ok && pl_is_dir(p0)) vz_mesh_procs(&m, cs);      /* a parallel run's maps, for times only the processors hold */
+    }
     free(cs);
     pthread_mutex_lock(&V.mu);
-    V.mNew = m; V.mNewReady = true;
+    V.mNew = m; V.mNewReady = true; V.fmapNew = map; V.fmapNewN = mapN;
     pthread_mutex_unlock(&V.mu);
     return NULL;
 }
@@ -334,6 +402,9 @@ static void poll_load(void)
     vz_mesh_free(&V.m);
     V.m = V.mNew;
     V.mOk = V.m.ok;
+    free(V.fmap); V.fmap = V.fmapNew; V.fmapN = V.fmapNewN; V.fmapNew = NULL;
+    free(V.base); V.base = NULL; V.defApplied = 0; V.defFrame = -1;
+    if (V.mOk && V.fe && (V.base = malloc(sizeof(double) * 3 * (size_t)(V.m.nPoints + 1)))) memcpy(V.base, V.m.pt, sizeof(double) * 3 * (size_t)V.m.nPoints);
     if (!V.mOk) pl_strlcpy(V.mErr, V.m.err, sizeof V.mErr);
     cache_clear();
     mark_all();
@@ -400,6 +471,10 @@ static double diag_of_mesh(void) { double s = 0; for (int k = 0; k < 3; k++) s +
 static Qty default_qty(void)
 {
     Qty q = { "", 0 };
+    if (V.fe) {                                               /* a part study: stress, else temperature, else the first */
+        const char *pref[3] = { "Von Mises stress", "Temperature", "Displacement" };
+        for (int i = 0; i < 3; i++) if (has_field(pref[i])) { pl_strlcpy(q.field, pref[i], sizeof q.field); q.q = i == 2 ? VQ_MAG : VQ_VALUE; return q; }
+    }
     VzField *p = has_field("p") ? field_of("p") : NULL;
     if (p && p->nc == 1 && strstr(p->dims, "[0 2 -2")) snprintf(q.field, sizeof q.field, "@%d", VD_PPA);   /* incompressible: in Pa */
     else if (has_field("p")) pl_strlcpy(q.field, "p", sizeof q.field);
@@ -1149,7 +1224,13 @@ static void overlays(int w, int h, float sc)
     Color fg = V.bg == 1 ? (Color){ 30, 35, 45, 255 } : (Color){ 225, 230, 240, 255 };
     float y = 62 * sc;
     if (V.title[0]) { text_px(V.title, 16 * sc, y, 20 * sc, fg); y += 28 * sc; }
-    if (V.showTime && V.ti >= 0) { char t[64]; snprintf(t, sizeof t, "t = %s", V.times[V.ti]); text_px(t, 16 * sc, y, 14 * sc, fg); }
+    if (V.showTime && V.ti >= 0) {
+        char t[96];
+        if (V.fe && V.defApplied != 0 && !V.anim) snprintf(t, sizeof t, "%s   (deformed x%.6g)", V.times[V.ti], V.defApplied);
+        else if (V.fe) snprintf(t, sizeof t, "%s", V.times[V.ti]);
+        else snprintf(t, sizeof t, "t = %s", V.times[V.ti]);
+        text_px(t, 16 * sc, y, 14 * sc, fg);
+    }
     /* scalar bars down the right edge */
     int nb = 0;
     for (int i = 0; i < V.nd && nb < 3; i++) {
@@ -1437,6 +1518,18 @@ static void open_case(Case *c)
     vz_mesh_free(&V.m); V.mOk = false;
     pl_strlcpy(V.path, c->s.path, sizeof V.path);
     V.ti = -1;
+    {   char mp[PL_PATH]; pl_join(mp, sizeof mp, c->s.path, "part.qcmesh");
+        V.fe = fea_is_study(c->s.path) && pl_is_file(mp);
+        ccx_frd_index_free(&V.fx); V.frdSig = 0; V.anim = false;
+        if (V.fe) {
+            FeStudy st; fe_study_load(c->s.path, &st);
+            FeMatProps mp2; fe_study_props(&st, &mp2);
+            V.an = st.analysis; V.feTime = (st.transient && (st.analysis == AN_HEAT || st.analysis == AN_THERMSTRESS)) || st.analysis == AN_DYNAMIC;
+            V.yield = mp2.yield / 1e6;
+            V.defOn = fe_an_mechanical(st.analysis); V.defScale = 0;
+            V.partSig = pl_mtime(mp);
+        }
+    }
     scan_times();
     scan_fields();
     SimSetup s; V.rho = sim_load(c->s.path, &s, 0) && s.rho > 0 ? s.rho : 1.204;
@@ -1464,6 +1557,30 @@ static void refresh_case(void)
 {
     if (ui_time() - V.rescanAt < 2 || !V.mOk || V.rec || V.thRunning) return;
     V.rescanAt = ui_time();
+    if (V.fe) {                                               /* a part study: meshed again, or run again (plan B6) */
+        char mp[PL_PATH], fp[PL_PATH]; pl_join(mp, sizeof mp, V.path, "part.qcmesh"); pl_join(fp, sizeof fp, V.path, "study.frd");
+        long long ps = pl_mtime(mp), fs = fe_sig(fp);
+        if (ps != V.partSig) {
+            V.partSig = ps;
+            worker_wait(); cache_clear();
+            for (int i = 0; i < V.nd; i++) { disp_free_built(&V.d[i]); V.d[i].dirty = true; }
+            V.probeOk = false;
+            start_load();
+            return;
+        }
+        if (fs != V.frdSig) {
+            worker_wait(); cache_clear();
+            bool atNewest = V.ti == V.nTimes - 1;
+            V.ti = -1;                                         /* the new run's own first pick (the lowest mode, else the last) */
+            fe_scan_times();
+            if (atNewest && V.nTimes && V.fx.f[V.frame[0]].type != 2) V.ti = V.nTimes - 1;
+            fe_scan_fields();
+            V.defFrame = -1;
+            for (int i = 0; i < V.nd; i++) V.d[i].dirty = true;
+            redraw_all();
+        }
+        return;
+    }
     {   char op[PL_PATH]; pl_join(op, sizeof op, V.path, "constant/polyMesh/owner");
         FDSig g; long long ms = fd_sig(op, &g) ? g.sec * 1000003LL + g.nsec + g.size * 7 : 0;
         if (!V.meshSig) V.meshSig = ms;
@@ -1694,7 +1811,7 @@ static float kind_settings(Case *c, Disp *d, float x, float y, float w)
                 vc_fmt(d->rep.area, a, sizeof a); vc_fmt(d->rep.mean, mv, sizeof mv);
                 if (d->col.field[0]) qty_label(&d->col, lab, sizeof lab);
                 ui_text(F_MED, 12.5f, "On this plane", x, y + 2, TH.text2); y += 20;
-                pl_fmt_ui(t, sizeof t, "area %s m²%s%s%s%s", a, lab[0] ? ",  mean " : "", lab[0] ? lab : "", lab[0] ? " = " : "", lab[0] ? mv : "");
+                pl_fmt_ui(t, sizeof t, "area %s %s%s%s%s%s", a, V.fe ? "mm²" : "m²", lab[0] ? ",  mean " : "", lab[0] ? lab : "", lab[0] ? " = " : "", lab[0] ? mv : "");
                 ui_text_wrap(F_MONO, 12, t, (Rectangle){ x, y, w, 40 }, 17, TH.text, true); y += 20;
                 if (has_field("U")) {
                     char f[32], fa[32], mf[32]; vc_fmt(d->rep.flow, f, sizeof f); vc_fmt(d->rep.flowAbs, fa, sizeof fa);
@@ -1956,9 +2073,79 @@ static void refit(void)
     redraw_all();
 }
 
+/* ================================================================ a part's deformed shape (plan B6) */
+static double nice_scale(double v)                          /* 1, 2 or 5 times a power of ten, at or under v */
+{
+    if (!(v > 0)) return 1;
+    double p = pow(10, floor(log10(v))), m = v / p;
+    return (m >= 5 ? 5 : m >= 2 ? 2 : 1) * p;
+}
+static double feUmax = -1, feAuto = 1; static long long feUmaxKey = -1;   /* keyed on the file and the frame */
+static bool fe_waving(void)                                  /* a mode or a shaking: animated both ways */
+{
+    if (V.ti < 0 || V.ti >= V.nTimes) return false;
+    const CcxFrame *f = &V.fx.f[V.frame[V.ti]];
+    return f->type == 2 || (f->type == 4 && f->value != 0) || (f->type == 1 && V.an == AN_HARMONIC);
+}
+static void fe_deform(void)
+{
+    if (!V.fe || !V.mOk || !V.base || V.ti < 0) return;
+    VzField *U = V.defOn && has_field("Displacement") ? field_of("Displacement") : NULL;
+    long long ukey = V.frdSig * 1031 + V.frame[V.ti] + (long long)(intptr_t)U;
+    if (U && feUmaxKey != ukey) {
+        feUmax = 0;
+        for (long i = 0; i < V.m.nPoints; i++) {
+            double a = U->p[3 * i], b = U->p[3 * i + 1], c = U->p[3 * i + 2];
+            if (!isnan(a)) feUmax = fmax(feUmax, sqrt(a * a + b * b + c * c));
+        }
+        double L = 0; for (int k = 0; k < 3; k++) { double lo = 1e300, hi = -1e300; for (long i = 0; i < V.m.nPoints; i++) { lo = fmin(lo, V.base[3 * i + k]); hi = fmax(hi, V.base[3 * i + k]); } L += (hi - lo) * (hi - lo); }
+        feAuto = feUmax > 0 ? nice_scale(0.08 * sqrt(L) / feUmax) : 1;
+        feUmaxKey = ukey;
+    }
+    double sc = 0;
+    if (U && feUmax > 0) {
+        sc = V.defScale > 0 ? V.defScale : feAuto;
+        if (V.anim) sc *= fe_waving() ? sin(V.animPh) : 0.5 - 0.5 * cos(V.animPh);
+    }
+    if (fabs(sc - V.defApplied) < 1e-12 * fmax(1, fabs(sc)) && V.defFrame == V.ti) return;
+    worker_wait();
+    double *pt = malloc(sizeof(double) * 3 * (size_t)(V.m.nPoints + 1));
+    if (!pt) return;
+    for (long i = 0; i < 3 * V.m.nPoints; i++) { double u = U && sc != 0 ? U->p[i] : 0; pt[i] = V.base[i] + (isnan(u) ? 0 : sc * u); }
+    vz_mesh_move(&V.m, pt);
+    free(pt);
+    V.defApplied = sc; V.defFrame = V.ti;
+    V.probeOk = false;
+    for (int i = 0; i < V.nd; i++) V.d[i].dirty = true;
+    redraw_all();
+}
+static float fe_options(float x, float y, float w)
+{
+    float y0 = y;
+    ui_text(F_SEMI, 13, ui_cap("Deformed shape"), x, y, head_color()); y += 26;
+    if (!has_field("Displacement")) { y += ui_text_wrap(F_REG, 12.5f, "This result has no displacement (a heat study): the part is shown as it is.", (Rectangle){ x, y, w, 60 }, 18, TH.text3, true) + 8; ui_divider(x, y, w); return y + 10 - y0; }
+    ui_checkbox(ui_id("vz-def"), (Rectangle){ x, y, 110, 20 }, &V.defOn, "Deformed");
+    if (ui_checkbox(ui_id("vz-anim"), (Rectangle){ x + 120, y, 140, 20 }, &V.anim, fe_waving() ? "Animate" : "Animate load") && V.anim) V.defOn = true;
+    y += 30;
+    row_label("Scale", x, y);
+    double sc = V.defScale > 0 ? V.defScale : feAuto;
+    float bw = (w - 96 - 12) / 3;
+    if (num_box("vz-defsc", (Rectangle){ x + 96, y, bw, 30 }, &sc, 0, 1e9)) V.defScale = sc;
+    if (ui_button(ui_id("vz-def-auto"), (Rectangle){ x + 96 + bw + 6, y, bw, 30 }, NULL, "Auto", V.defScale > 0 ? BTN_GHOST : BTN_SECONDARY)) V.defScale = 0;
+    if (ui_button(ui_id("vz-def-true"), (Rectangle){ x + 96 + 2 * (bw + 6), y, bw, 30 }, NULL, "True", V.defScale == 1 ? BTN_SECONDARY : BTN_GHOST)) V.defScale = 1;
+    y += 38;
+    char t[300];
+    if (fe_waving()) pl_fmt_ui(t, sizeof t, "A mode's shape has no size of its own (CalculiX scales it to unit mass): only where it moves, and how much relative to elsewhere, mean anything.");
+    else pl_fmt_ui(t, sizeof t, "Largest displacement %.4g mm, drawn %.4g times larger%s so the shape shows; 1 is true scale.", feUmax, V.defScale > 0 ? V.defScale : feAuto, V.defScale > 0 ? "" : " (automatic)");
+    y += ui_text_wrap(F_REG, 12, t, (Rectangle){ x, y, w, 80 }, 17, TH.text3, true) + 8;
+    ui_divider(x, y, w); y += 10;
+    return y - y0;
+}
+
 static float options_panel(float x, float y, float w)
 {
     float y0 = y;
+    if (V.fe) y += fe_options(x, y, w);
     ui_text(F_SEMI, 13, ui_cap("Scene options"), x, y, head_color()); y += 26;
     row_label("Title", x, y);
     if (ui_input(ui_id("vz-title"), (Rectangle){ x + 96, y, w - 96, 30 }, V.title, sizeof V.title, "none", 0)) redraw_all();
@@ -2240,9 +2427,10 @@ float viz_page(Case *c, float x, float y, float w, float h)
         return 80;
     }
     if (!V.mOk) {
-        char fp[PL_PATH]; pl_join(fp, sizeof fp, V.path, "constant/polyMesh/faces");
+        char fp[PL_PATH]; pl_join(fp, sizeof fp, V.path, V.fe ? "part.qcmesh" : "constant/polyMesh/faces");
         if (!pl_exists(fp)) {
-            const char *t = "No mesh yet: make one on the Mesh page and run the case; its results show here.";
+            const char *t = V.fe ? "The part isn't meshed yet: Setup meshes it; run the study and its results show here."
+                                 : "No mesh yet: make one on the Mesh page and run the case; its results show here.";
             float ch = callout_height(w, NULL, t);
             callout((Rectangle){ x, y, w, ch }, TOAST_INFO, ICON_INFO, NULL, t);
             return ch + 10;
@@ -2253,11 +2441,18 @@ float viz_page(Case *c, float x, float y, float w, float h)
     }
     refresh_case();
     if (!V.nTimes) {
-        const char *t = "No results yet: run the case and its times appear here (a parallel run's too, straight from its processors).";
+        const char *t = V.fe ? "No results yet: run the study and every increment, mode or time it writes appears here."
+                             : "No results yet: run the case and its times appear here (a parallel run's too, straight from its processors).";
         float ch = callout_height(w, NULL, t);
         callout((Rectangle){ x, y, w, ch }, TOAST_INFO, ICON_INFO, NULL, t);
         return ch + 10;
     }
+    fe_deform();                                               /* a part's deformed shape, and its animation (B6) */
+    if (V.fe && V.anim && !V.rec) {
+        bool busy = !worker_idle(); for (int i = 0; i < V.nd && !busy; i++) if (V.d[i].vis && V.d[i].dirty) busy = true;
+        if (!busy) V.animPh = fmod(V.animPh + 2 * M_PI / 16, 2 * M_PI);
+        ui_request_frames(2);
+    } else if (V.fe && !V.anim) V.animPh = M_PI / 2;            /* still: the full shape */
     /* playback */
     worker_tick();
     if (V.playing && !V.rec) {
@@ -2270,10 +2465,11 @@ float viz_page(Case *c, float x, float y, float w, float h)
     float tx = x, ty = y;
     {
         const char *items[256]; for (int i = 0; i < V.nTimes; i++) items[i] = V.times[i];
-        ui_text(F_REG, 12.5f, "Time", tx, ty + 9, TH.text2);
+        float tw = V.fe ? 190 : 110, lw0 = V.fe ? 50 : 40;
+        ui_text(F_REG, 12.5f, V.fe ? "Result" : "Time", tx, ty + 9, TH.text2);
         int ti = V.ti;
-        if (ui_select(ui_id("vz-time"), (Rectangle){ tx + 40, ty, 110, 30 }, items, V.nTimes, &ti) && ti != V.ti) set_time(ti);
-        tx += 156;
+        if (ui_select(ui_id("vz-time"), (Rectangle){ tx + lw0, ty, tw, 30 }, items, V.nTimes, &ti) && ti != V.ti) set_time(ti);
+        tx += lw0 + tw + 6;
         if (ui_button(ui_id("vz-prev"), (Rectangle){ tx, ty, 30, 30 }, ICON_CHEVRON_LEFT, NULL, BTN_ICON) && V.ti > 0) set_time(V.ti - 1);
         if (ui_button(ui_id("vz-play"), (Rectangle){ tx + 32, ty, 30, 30 }, V.playing ? ICON_PAUSE : ICON_PLAY, NULL, BTN_ICON)) { V.playing = !V.playing; V.playAt = ui_time(); }
         if (ui_button(ui_id("vz-next"), (Rectangle){ tx + 64, ty, 30, 30 }, ICON_CHEVRON_RIGHT, NULL, BTN_ICON) && V.ti < V.nTimes - 1) set_time(V.ti + 1);

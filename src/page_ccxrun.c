@@ -12,6 +12,12 @@
 #include "ccxmodel.h"
 #include "fea_int.h"
 #include "festudy.h"
+#include "fereport.h"
+#include "fesweep.h"
+#include "gci.h"
+#include "teach.h"
+#include <unistd.h>
+#include <strings.h>
 #include "pl_util.h"
 
 #define LW 132.0f
@@ -495,4 +501,340 @@ float ccx_watch_panel(const char *dir, const char *job, float x, float y, float 
         y += ui_text_wrap(F_REG, 13, d, (Rectangle){ x + 24, y, w - 24, 80 }, 19, TH.text2, true) + 10;
     }
     return y - y0;
+}
+
+/* ============================================================================ the report (plan B6) */
+static struct { char proj[PL_PATH]; long long sig; FeReport r; bool ok; } RP;
+static const FeReport *report_get(const char *proj)
+{
+    char fp[PL_PATH], dp[PL_PATH]; pl_join(fp, sizeof fp, proj, "study.frd"); pl_join(dp, sizeof dp, proj, "study.dat");
+    long long sg = file_sig(fp) * 31 + file_sig(dp);
+    if (strcmp(RP.proj, proj) || sg != RP.sig) {
+        pl_strlcpy(RP.proj, proj, sizeof RP.proj); RP.sig = sg;
+        FeStudy *s = fea_study(proj);
+        const FeMesh *m = fea_mesh();
+        RP.ok = s && m && sg && fe_report_make(proj, s, m, &RP.r);
+    }
+    return RP.ok ? &RP.r : NULL;
+}
+
+static float rep_row(const char *icon, Color ic, const char *t, const char *d, float x, float y, float w)
+{
+    ui_icon(icon, x + 10, y + 13, 15, ic);
+    ui_text_clip(F_MED, 14, t, x + 28, y + 3, w - 40, TH.text);
+    if (!d || !d[0]) return 32;
+    float h = ui_text_wrap(F_REG, 12.5f, d, (Rectangle){ x + 28, y + 24, w - 40, 60 }, 18, TH.text3, true);
+    return 28 + h + 6;
+}
+
+float fea_report_panel(const char *proj, float x, float y, float w)
+{
+    const FeReport *r = report_get(proj);
+    if (!r) return 0;
+    FeStudy *s = fea_study(proj);
+    float y0 = y;
+    char t[300], d[600];
+    y += section_head(x, y, w, "What the study found", FE_AN_NAME[s->analysis]);
+    pl_fmt_ui(t, sizeof t, "Mass %.4g kg", r->mass);
+    pl_fmt_ui(d, sizeof d, "%.4g mm³ of %s", r->volume, s->material);
+    y += rep_row(ICON_BOX, TH.text3, t, d, x, y, w);
+    if (r->hasPeak) {
+        pl_fmt_ui(t, sizeof t, "Peak displacement %.4g mm", r->peakU);
+        pl_fmt_ui(d, sizeof d, s->analysis == AN_HARMONIC ? "at %.4g Hz, %s: the part shakes most at a natural frequency, held back only by damping"
+                                                         : "at t = %.4g s, %s", r->peakAt, r->uWhere);
+        y += rep_row(ICON_ACTIVITY, TH.accent, t, d, x, y, w);
+    } else if (r->hasU && !r->nModes && !r->nBuck) {
+        pl_fmt_ui(t, sizeof t, "Largest displacement %.4g mm", r->uMax);
+        pl_fmt_ui(d, sizeof d, "%s, at (%.4g, %.4g, %.4g) mm", r->uWhere, r->uAt[0], r->uAt[1], r->uAt[2]);
+        y += rep_row(ICON_ARROW_RIGHT, TH.accent, t, d, x, y, w);
+    }
+    if (r->hasS && !r->nModes && !r->nBuck) {
+        pl_fmt_ui(t, sizeof t, "Largest von Mises stress %.4g MPa", r->vmMax);
+        pl_fmt_ui(d, sizeof d, "%s, at (%.4g, %.4g, %.4g) mm. A sharp inside corner or a load on a point or an edge makes a peak that grows as the mesh is "
+                  "refined: look at where it is before trusting it.", r->vmWhere, r->vmAt[0], r->vmAt[1], r->vmAt[2]);
+        y += rep_row(ICON_GAUGE, TH.accent, t, d, x, y, w);
+        if (r->sfMin > 0) {
+            pl_fmt_ui(t, sizeof t, "Least safety factor %.3g against yielding", r->sfMin);
+            pl_fmt_ui(d, sizeof d, "%s yields at %.4g MPa; %s", s->material, r->yield, r->sfMin < 1 ? "the part yields there: a linear answer no longer holds (run it as Nonlinear)"
+                      : r->sfMin < 1.5 ? "little margin for a structure (1.5 to 2 is usual)" : "the stress is well within the material's strength");
+            y += rep_row(r->sfMin < 1.5 ? ICON_TRIANGLE_ALERT : ICON_CIRCLE_CHECK, r->sfMin < 1.5 ? TH.warn : TH.ok, t, d, x, y, w);
+        }
+    }
+    if (r->hasT) { pl_fmt_ui(t, sizeof t, "Temperature from %.4g to %.4g K (%.4g to %.4g °C)", r->tMin, r->tMax, r->tMin - 273.15, r->tMax - 273.15); y += rep_row(ICON_THERMOMETER, TH.accent, t, NULL, x, y, w); }
+    /* the supports' reactions against the loads */
+    if (r->nSup) {
+        y += 6;
+        ui_text(F_SEMI, 13, ui_cap("Reactions at the supports"), x, y, TH.text2); y += 24;
+        float c0 = x + 10, c1 = x + w * 0.52f, cw = (w * 0.48f) / 3;
+        static const char *H[3] = { "Fx (N)", "Fy (N)", "Fz (N)" };
+        for (int k = 0; k < 3; k++) ui_text(F_MED, 12, H[k], c1 + k * cw, y, TH.text3);
+        y += 22;
+        double sum[3] = { 0, 0, 0 };
+        for (int i = 0; i < r->nSup; i++) {
+            ui_text_clip(F_REG, 13, r->sup[i].name, c0, y, w * 0.5f - 14, TH.text);
+            for (int k = 0; k < 3; k++) {
+                char v[32]; if (r->sup[i].have) { pl_fmt_ui(v, sizeof v, "%.4g", fabs(r->sup[i].f[k]) < 1e-9 * (fabs(r->sup[i].f[0]) + fabs(r->sup[i].f[1]) + fabs(r->sup[i].f[2]) + 1e-30) ? 0.0 : r->sup[i].f[k]); sum[k] += r->sup[i].f[k]; } else pl_strlcpy(v, "-", sizeof v);
+                ui_text(F_MONO, 12.5f, v, c1 + k * cw, y, TH.text);
+            }
+            y += 22;
+        }
+        if (r->loadKnown) {
+            double res = 0, mag = 0; for (int k = 0; k < 3; k++) { res += (sum[k] + r->load[k]) * (sum[k] + r->load[k]); mag += r->load[k] * r->load[k]; }
+            res = sqrt(res); mag = sqrt(mag);
+            bool ok = mag > 0 ? res < 0.01 * mag : res < 1e-6;
+            pl_fmt_ui(t, sizeof t, ok ? "They balance the loads (%.4g, %.4g, %.4g) N" : "They don't balance the loads (%.4g, %.4g, %.4g) N", r->load[0], r->load[1], r->load[2]);
+            y += rep_row(ok ? ICON_CIRCLE_CHECK : ICON_TRIANGLE_ALERT, ok ? TH.ok : TH.warn, t,
+                         ok ? "Equilibrium: what holds the part pushes back exactly as hard as it is loaded." : "Check a load on a held face (it goes straight into the support) or a pressure on a curved face.", x, y + 4, w) + 4;
+        }
+    }
+    if (r->nHeat) {
+        y += 6;
+        ui_text(F_SEMI, 13, ui_cap("Heat through the held faces"), x, y, TH.text2); y += 24;
+        double net = 0;
+        for (int i = 0; i < r->nHeat; i++) {
+            ui_text_clip(F_REG, 13, r->heat[i].name, x + 10, y, w * 0.6f, TH.text);
+            char v[48]; pl_fmt_ui(v, sizeof v, "%+.4g W %s", r->heat[i].w, r->heat[i].w >= 0 ? "in" : "out");
+            ui_text(F_MONO, 12.5f, v, x + w * 0.62f, y, TH.text); y += 22; net += r->heat[i].w;
+        }
+        y += 6;
+    }
+    if (r->nModes) {                                          /* frequencies and the mass each mode moves */
+        y += 6;
+        ui_text(F_SEMI, 13, ui_cap("Natural frequencies"), x, y, TH.text2); y += 24;
+        float c[5] = { x + 10, x + 70, x + w * 0.4f, x + w * 0.6f, x + w * 0.8f };
+        static const char *H[5] = { "Mode", "Hz", "Mass moving x", "y", "z" };
+        for (int k = 0; k < 5; k++) ui_text(F_MED, 12, H[k], c[k], y, TH.text3);
+        y += 22;
+        for (int i = 0; i < r->nModes; i++) {
+            char v[32];
+            snprintf(v, sizeof v, "%d", i + 1); ui_text(F_MONO, 12.5f, v, c[0], y, TH.text3);
+            pl_fmt_ui(v, sizeof v, "%.5g", r->hz[i]); ui_text(F_MONO, 12.5f, v, c[1], y, TH.text);
+            for (int k = 0; k < 3; k++) { pl_fmt_ui(v, sizeof v, "%.1f %%", 100 * r->mfrac[i][k]); ui_text(F_MONO, 12.5f, v, c[2 + k], y, r->mfrac[i][k] > 0.1 ? TH.text : TH.text3); }
+            y += 22;
+        }
+        y += ui_text_wrap(F_REG, 12.5f, "The mass moving is each mode's effective mass as a share of all of it: a mode with a big share in a direction is the one a "
+                          "shake in that direction excites. If the shares add up to well under 80 %, ask for more modes.", (Rectangle){ x + 10, y + 4, w - 20, 60 }, 18, TH.text3, true) + 12;
+    }
+    if (r->nBuck) {
+        y += 6;
+        ui_text(F_SEMI, 13, ui_cap("Buckling"), x, y, TH.text2); y += 24;
+        for (int i = 0; i < r->nBuck; i++) {
+            char v[160]; pl_fmt_ui(v, sizeof v, "Shape %d: load factor %.5g", i + 1, r->bf[i]);
+            ui_text(F_MONO, 12.5f, v, x + 10, y, i == 0 ? TH.text : TH.text3); y += 22;
+        }
+        pl_fmt_ui(d, sizeof d, "It buckles at %.4g times the loads put on it (the first factor). Under 1, it buckles before the full load; a real part, never "
+                  "perfectly straight, goes at less: keep a margin of 3 or more.", r->bf[0]);
+        y += ui_text_wrap(F_REG, 12.5f, d, (Rectangle){ x + 10, y + 4, w - 20, 60 }, 18, r->bf[0] < 3 ? TH.warn : TH.text3, true) + 12;
+    }
+    ui_divider(x, y, w);
+    return y + 16 - y0;
+}
+
+/* ============================================================================ studies of the part (plan B7) */
+static struct {
+    char proj[PL_PATH]; double at;
+    FeSweep w[16]; int n;
+    struct { long long sig; FeSweepRes r; } res[16][SW_MAXV];
+    int kind; char vals[160]; bool mat[32]; int q[16];
+} SW = { .q = { 0 } };
+
+static long long variant_sig(const char *vd)
+{
+    char a[PL_PATH], b[PL_PATH]; pl_join(a, sizeof a, vd, "study.frd"); pl_join(b, sizeof b, vd, "log.calculix.study");
+    return file_sig(a) * 7 + file_sig(b);
+}
+
+static void sweep_defaults(const char *proj)
+{
+    FeStudy *s = fea_study(proj);
+    SW.kind = SW_LOAD;
+    pl_strlcpy(SW.vals, "0.5 1 1.5 2", sizeof SW.vals);
+    memset(SW.mat, 0, sizeof SW.mat);
+    for (int i = 0; i < CCX_LIB_N && i < 32; i++) if (!strcasecmp(CCX_LIB[i].name, s->material)) SW.mat[i] = true;
+    if (CCX_LIB_N > 2) { SW.mat[0] = true; SW.mat[2] = true; }
+}
+
+static bool sweep_run(const char *proj, const FeSweep *w)
+{
+    Job *j = job_slot_for(proj);
+    if (j == &A.jobs[MAX_JOBS] || j->active) { ui_toast(TOAST_WARN, "Something is already running there"); return false; }
+    char exe[PL_PATH]; ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (n <= 0) { ui_toast(TOAST_ERR, "Could not find Q-Continuum's own program"); return false; }
+    exe[n] = 0;
+    char title[128]; snprintf(title, sizeof title, "Study %s: %d variants", w->name, w->n);
+    job_reset(j, title);
+    for (int i = 0; i < w->n; i++) {
+        char vd[PL_PATH], qv[PL_PATH + 8], qe[PL_PATH + 8], cmd[3 * PL_PATH], id[16], label[160], log[200];
+        fe_sweep_variant(proj, w, i, vd, sizeof vd);
+        pl_shell_quote(qv, sizeof qv, vd); pl_shell_quote(qe, sizeof qe, exe);
+        snprintf(cmd, sizeof cmd, "cd %s && %s fea . --threads %d\nrc=$?\necho \"Q-Continuum: exit $rc\"\nexit $rc", qv, qe, fea_study(proj)->run.threads > 0 ? fea_study(proj)->run.threads : 4);
+        snprintf(id, sizeof id, "v%d", i + 1);
+        snprintf(label, sizeof label, "%s %s", SW_NAME[w->kind], w->val[i]);
+        snprintf(log, sizeof log, "studies/%s/log.v%d", w->name, i + 1);
+        job_add(j, id, label, cmd, log, true);
+    }
+    if (!job_start(j, proj, "", GetTime())) { ui_toast(TOAST_ERR, "Could not start the study"); return false; }
+    j->isRun = true;
+    ui_toast(TOAST_INFO, "%s started: %d runs, one after another", title, w->n);
+    return true;
+}
+
+static void sweep_chart(Rectangle r, const FeSweep *w, int si, int q)
+{
+    ui_rect(r, 10, TH.chartBg); ui_rect_lines(r, 10, 1, TH.lineSoft);
+    double xs[SW_MAXV], ys[SW_MAXV]; int n = 0;
+    for (int i = 0; i < w->n; i++) if (SW.res[si][i].r.done && !isnan(SW.res[si][i].r.q[q])) { xs[n] = fe_sweep_x(w, i); ys[n] = SW.res[si][i].r.q[q]; n++; }
+    if (n < 1) { ui_text_center(F_REG, 12.5f, "The chart fills in as the runs finish.", (Rectangle){ r.x, r.y + r.height / 2 - 10, r.width, 20 }, TH.text3); return; }
+    double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
+    for (int i = 0; i < n; i++) { x0 = fmin(x0, xs[i]); x1 = fmax(x1, xs[i]); y0 = fmin(y0, ys[i]); y1 = fmax(y1, ys[i]); }
+    if (w->kind == SW_MATERIAL) { x0 = 0.5; x1 = w->n + 0.5; }
+    if (x1 - x0 < 1e-12) { x0 -= 1; x1 += 1; }
+    double pad = (y1 - y0) * 0.15; if (pad <= 0) pad = fabs(y1) * 0.1 + 1e-12; y0 -= pad; y1 += pad;
+    Rectangle p = { r.x + 64, r.y + 16, r.width - 84, r.height - 46 };
+    for (int k = 0; k <= 4; k++) {
+        float py = p.y + p.height * k / 4.f; DrawRectangleRec((Rectangle){ p.x, py, p.width, 1 }, TH.grid);
+        char t[32]; pl_fmt_ui(t, sizeof t, "%.4g", y1 - (y1 - y0) * k / 4); ui_text(F_MONO, 11, t, p.x - 8 - ui_text_w(F_MONO, 11, t), py - 7, TH.text3);
+    }
+    Vector2 prev = { 0 };
+    for (int i = 0; i < n; i++) {
+        Vector2 pt = { p.x + (float)((xs[i] - x0) / (x1 - x0)) * p.width, p.y + p.height - (float)((ys[i] - y0) / (y1 - y0)) * p.height };
+        if (i && w->kind != SW_MATERIAL) DrawLineEx(prev, pt, 2, TH.series[0]);
+        DrawCircleV(pt, 4, TH.series[0]);
+        prev = pt;
+    }
+    for (int i = 0; i < w->n; i++) {
+        float px = p.x + (float)((fe_sweep_x(w, i) - x0) / (x1 - x0)) * p.width;
+        const char *lab = w->val[i];
+        float lw = fminf(ui_text_w(F_REG, 11, lab), p.width / w->n);
+        ui_text_clip(F_REG, 11, lab, px - lw / 2, p.y + p.height + 8, p.width / w->n, TH.text3);
+    }
+}
+
+float fea_sweeps_panel(const char *proj, float x, float y, float w)
+{
+    float y0 = y;
+    FeStudy *s = fea_study(proj);
+    if (!s) return 0;
+    if (strcmp(SW.proj, proj)) { pl_strlcpy(SW.proj, proj, sizeof SW.proj); SW.at = -100; sweep_defaults(proj); memset(SW.res, 0, sizeof SW.res); }
+    bool busyNow = A.cj->active && !strcmp(A.cj->casePath, proj);
+    static bool wasBusy;
+    if (wasBusy != busyNow) { wasBusy = busyNow; SW.at = -100; }     /* a study just started or ended: read at once */
+    if (GetTime() - SW.at > 2) {
+        SW.at = GetTime();
+        SW.n = fe_sweep_list(proj, SW.w, 16);
+        for (int si = 0; si < SW.n; si++) for (int i = 0; i < SW.w[si].n; i++) {
+            char vd[PL_PATH]; fe_sweep_variant(proj, &SW.w[si], i, vd, sizeof vd);
+            long long sg = variant_sig(vd);
+            if (sg != SW.res[si][i].sig) { SW.res[si][i].sig = sg; fe_sweep_result(vd, &SW.res[si][i].r); }
+        }
+    }
+    bool busy = A.cj->active && !strcmp(A.cj->casePath, proj);
+    y += section_head(x, y, w, "Studies of this part", "The same study again with one thing changed, each run on its own: how the answer moves with the load, "
+                      "which material does best, and whether the mesh is fine enough (the answer stops changing as the elements get smaller).");
+    /* ---- a new one */
+    static const char *K[SW__N] = { "Load", "Material", "Element size" };
+    int k = SW.kind;
+    if (ui_segmented(ui_id("fea-sw-kind"), (Rectangle){ x, y, fminf(w, 420), 32 }, K, SW__N, &k) && k != SW.kind) {
+        SW.kind = k;
+        if (k == SW_LOAD) pl_strlcpy(SW.vals, "0.5 1 1.5 2", sizeof SW.vals);
+        if (k == SW_SIZE) {
+            const FeMesh *m = fea_mesh(); double L = 0; if (m) for (int d = 0; d < 3; d++) L = fmax(L, m->hi[d] - m->lo[d]);
+            double h = s->size > 0 ? s->size : L > 0 ? L / 20 : 5;
+            pl_fmt_ui(SW.vals, sizeof SW.vals, "%.3g %.3g %.3g", h * 2, h * 1.41421356, h);
+        }
+    }
+    y += 40;
+    if (SW.kind == SW_MATERIAL) {
+        float cx = x, cw = 220;
+        for (int i = 0; i < CCX_LIB_N && i < 32; i++) {
+            if (cx + cw > x + w) { cx = x; y += 28; }
+            ui_checkbox(ui_idn(ui_id("fea-sw-mat"), i), (Rectangle){ cx, y, cw - 8, 22 }, &SW.mat[i], CCX_LIB[i].name);
+            cx += cw;
+        }
+        y += 34;
+    } else {
+        ui_text(F_MED, 13, SW.kind == SW_LOAD ? "Load factors" : "Element sizes (mm)", x, y + 8, TH.text2);
+        ui_input(ui_id("fea-sw-vals"), (Rectangle){ x + 150, y, fminf(w - 150, 360), 32 }, SW.vals, sizeof SW.vals, NULL, INPUT_MONO);
+        y += 38;
+        y += ui_text_wrap(F_REG, 12, SW.kind == SW_LOAD ? "Every load times each factor (supports and heat as they are). A linear study scales exactly; a nonlinear one shows where it stops being linear."
+                                                       : "Each size meshed again in SALOME and run: three or more, each about 1.4 times the last, give the Grid Convergence Index.",
+                          (Rectangle){ x, y, w, 60 }, 17, TH.text3, true) + 8;
+    }
+    ui_disable(busy);
+    if (ui_button(ui_id("fea-sw-go"), (Rectangle){ x, y, ui_button_width(ICON_PLAY, "Make the study and run it"), 34 }, ICON_PLAY, "Make the study and run it", BTN_PRIMARY)) {
+        char vals[SW_MAXV][64]; int n = 0;
+        if (SW.kind == SW_MATERIAL) { for (int i = 0; i < CCX_LIB_N && i < 32 && n < SW_MAXV; i++) if (SW.mat[i]) pl_strlcpy(vals[n++], CCX_LIB[i].name, 64); }
+        else { char b[160]; pl_strlcpy(b, SW.vals, sizeof b); for (char *t = strtok(b, " ,;"); t && n < SW_MAXV; t = strtok(NULL, " ,;")) if (atof(t) > 0) pl_strlcpy(vals[n++], t, 64); }
+        FeSweep nw; char err[300];
+        if (fe_sweep_create(proj, SW.kind, vals, n, &nw, err, sizeof err)) { SW.at = -100; sweep_run(proj, &nw); }
+        else ui_toast(TOAST_ERR, "%s", err);
+    }
+    ui_disable(false);
+    y += 46;
+    /* ---- each study */
+    for (int si = 0; si < SW.n; si++) {
+        const FeSweep *sw = &SW.w[si];
+        int done = 0, failed = 0; for (int i = 0; i < sw->n; i++) { if (SW.res[si][i].r.done) done++; if (SW.res[si][i].r.failed) failed++; }
+        ui_divider(x, y, w); y += 12;
+        char t[200]; pl_fmt_ui(t, sizeof t, "%s: %s, %d of %d done%s", sw->name, SW_NAME[sw->kind], done, sw->n, failed ? TextFormat(", %d failed", failed) : "");
+        ui_text(F_SEMI, 14, t, x, y + 6, TH.text);
+        float bw = ui_button_width(ICON_PLAY, "Run again"), dw = ui_button_width(ICON_TRASH_2, NULL);
+        ui_disable(busy);
+        if (ui_button(ui_idn(ui_id("fea-sw-run"), si), (Rectangle){ x + w - bw - dw - 8, y, bw, 30 }, ICON_PLAY, done ? "Run again" : "Run", BTN_SECONDARY)) sweep_run(proj, sw);
+        if (ui_button(ui_idn(ui_id("fea-sw-del"), si), (Rectangle){ x + w - dw, y, dw, 30 }, ICON_TRASH_2, NULL, BTN_GHOST)) { fe_sweep_delete(proj, sw); SW.at = -100; memset(SW.res[si], 0, sizeof SW.res[si]); }
+        ui_disable(false);
+        y += 40;
+        /* the table: the value, the mesh, each answer any variant has */
+        int qs[SQ__N], nq = 0;
+        for (int q = 0; q < SQ__N; q++) for (int i = 0; i < sw->n; i++) if (SW.res[si][i].r.done && !isnan(SW.res[si][i].r.q[q])) { qs[nq++] = q; break; }
+        float c0 = x + 10, cv = 140, cn = 110, cq = nq ? (w - cv - cn - 20) / nq : 0;
+        ui_text(F_MED, 12, SW_NAME[sw->kind], c0, y, TH.text3);
+        ui_text(F_MED, 12, "Elements", c0 + cv, y, TH.text3);
+        for (int j = 0; j < nq; j++) { char h[96]; pl_fmt_ui(h, sizeof h, "%s%s%s%s", SQ_NAME[qs[j]], SQ_UNIT[qs[j]][0] ? " (" : "", SQ_UNIT[qs[j]], SQ_UNIT[qs[j]][0] ? ")" : ""); ui_text_clip(F_MED, 12, h, c0 + cv + cn + j * cq, y, cq - 8, TH.text3); }
+        y += 22;
+        for (int i = 0; i < sw->n; i++) {
+            const FeSweepRes *r = &SW.res[si][i].r;
+            char v[80]; pl_fmt_ui(v, sizeof v, "%s%s", sw->val[i], sw->kind == SW_LOAD ? " x" : sw->kind == SW_SIZE ? " mm" : "");
+            ui_text_clip(F_REG, 13, v, c0, y, cv - 8, TH.text);
+            if (r->done) { pl_fmt_ui(v, sizeof v, "%d", r->elems); ui_text(F_MONO, 12.5f, v, c0 + cv, y, TH.text2); }
+            else ui_text(F_REG, 12.5f, r->failed ? "failed" : busy ? "waiting / running" : "not run", c0 + cv, y, r->failed ? TH.err : TH.text3);
+            for (int j = 0; j < nq && r->done; j++) { pl_fmt_ui(v, sizeof v, isnan(r->q[qs[j]]) ? "-" : "%.4g", r->q[qs[j]]); ui_text(F_MONO, 12.5f, v, c0 + cv + cn + j * cq, y, TH.text); }
+            y += 22;
+        }
+        if (!nq) { y += 6; continue; }
+        /* the chart of one answer against the value */
+        int qi = SW.q[si] < nq ? SW.q[si] : 0;
+        const char *qn[SQ__N]; for (int j = 0; j < nq; j++) qn[j] = SQ_NAME[qs[j]];
+        y += 6;
+        if (nq > 1 && ui_segmented(ui_idn(ui_id("fea-sw-q"), si), (Rectangle){ x, y, fminf(w, 200.f * nq), 30 }, qn, nq, &qi)) SW.q[si] = qi;
+        if (nq > 1) y += 38;
+        sweep_chart((Rectangle){ x, y, w, 200 }, sw, si, qs[qi]);
+        y += 212;
+        /* a size study: is the mesh fine enough? */
+        if (sw->kind == SW_SIZE) {
+            GciIn gi = { 0 }; gi.formalOrder = 2;
+            for (int i = 0; i < sw->n && gi.n < GCI_MAX; i++) if (SW.res[si][i].r.done && !isnan(SW.res[si][i].r.q[qs[qi]])) {
+                gi.h[gi.n] = gci_h(SW.res[si][i].r.elems, 3); gi.f[gi.n] = SW.res[si][i].r.q[qs[qi]]; gi.n++;
+            }
+            GciOut o; Working wk; gci_compute(&gi, &o, &wk);
+            if (!o.ok) y += ui_text_wrap(F_REG, 12.5f, o.why[0] ? o.why : "Two or more sizes run give the Grid Convergence Index.", (Rectangle){ x, y, w, 40 }, 18, TH.text3, true) + 8;
+            else {
+                const char *vt = o.verdict == 0 ? "Fine enough" : o.verdict == 1 ? "Close" : "Not yet";
+                float ch = callout_height(w, vt, o.verdictText);
+                callout((Rectangle){ x, y, w, ch }, o.verdict == 0 ? TOAST_OK : o.verdict == 1 ? TOAST_WARN : TOAST_ERR, o.verdict == 0 ? ICON_CIRCLE_CHECK : ICON_TRIANGLE_ALERT, vt, o.verdictText);
+                y += ch + 8;
+                if (o.kind == GCI_DIVERGING && (qs[qi] == SQ_VM || qs[qi] == SQ_SF)) {
+                    y += ui_text_wrap(F_REG, 12.5f, "A peak stress that keeps rising as the elements get smaller is usually a singularity: a sharp inside corner, or a "
+                                      "load or support on an edge or a point, where the exact stress is infinite. No mesh converges it. Judge the stress a little "
+                                      "way from the spot (a section plane on Visualization), round the corner in the part, or spread the load; the displacement "
+                                      "converges either way.", (Rectangle){ x, y, w, 100 }, 18, TH.warn, true) + 8;
+                }
+                pl_fmt_ui(t, sizeof t, "Mesh-independent estimate %.5g  ·  GCI %.3g %%  ·  order %.3g%s  ·  %s  ·  %d meshes", o.fExt, o.gci * 100, o.p, o.pAssumed ? " (assumed)" : "", GCI_KIND_NAME[o.kind], o.used);
+                ui_text_wrap(F_MONO, 12, t, (Rectangle){ x, y, w, 40 }, 18, TH.text2, true);
+                y += 26;
+                y += teach_working("fea-sw-gci", x, y, w, &wk) + 8;
+            }
+        }
+    }
+    return y - y0 + 10;
 }

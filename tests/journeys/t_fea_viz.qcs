@@ -1,0 +1,87 @@
+# Improvement plan B6: a part study's results. The flange STEP meshed in SALOME, its base fixed and 1000 N on the boss; static
+# run. Results > Summary: what the study found (mass, largest displacement and stress, safety factor, the reactions against
+# the load). Results > Visualization: the part's elements in the engine, coloured by von Mises stress, deformed; a section
+# plane; then a frequency study: its modes as the frames, a mode shape animated, the frequency table on Summary.
+shell cp "$QC_TESTS/tools/flange_mm.step" $SB/flange.step
+action go.new
+wait-until page New case
+click new-prog:calculix
+wait 5
+click label:A part from a file
+wait 5
+click np-part-path
+type $SB/flange.step
+wait 5
+click clone-go
+wait-until page Setup timeout 10
+wait-until widget fea-view timeout 180
+wait 30
+click fea-addfix
+wait 10
+clickat fea-view 0.5 0.83
+wait 10
+click fea-pick#0
+wait 5
+click fea-addload#0
+wait 10
+clickat fea-view 0.5 0.26
+wait 10
+click fea-val#0
+key A ctrl
+enter 1000
+wait 10
+click fea-run
+wait-until page Run timeout 10
+wait-until job finished timeout 300
+wait 30
+click nav:results
+wait-until page Results
+wait 30
+assert text What the study found
+assert text Mass
+assert text Largest von Mises stress
+assert text Least safety factor
+assert text They balance the loads
+screenshot $OUT/fea_summary.png
+click res-tabs#1
+wait 60
+wait-until widget vz-time timeout 60
+wait 30
+assert text Von Mises stress
+assert text Deformed shape
+screenshot $OUT/fea_viz.png
+choose vz-add Section plane
+wait 60
+screenshot $OUT/fea_viz_plane.png
+click vz-def
+wait 30
+click res-tabs#0
+wait 10
+# natural frequencies: the modes are the frames
+click nav:setup
+wait-until page Setup
+wait 10
+click fea-an-change
+wait 3
+click fea-an#2
+wait 5
+click fea-run
+wait-until page Run timeout 10
+wait-until job finished timeout 300
+wait 30
+click nav:results
+wait-until page Results
+wait 30
+assert text Natural frequencies
+assert text Mass moving x
+screenshot $OUT/fea_modes_summary.png
+click res-tabs#1
+wait 60
+assert text Mode 1:
+click vz-def
+wait 10
+click vz-anim
+wait 60
+screenshot $OUT/fea_mode_anim.png
+click vz-anim
+wait 10

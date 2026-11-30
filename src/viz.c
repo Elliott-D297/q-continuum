@@ -175,6 +175,11 @@ bool vz_mesh_load(VzMesh *m, const char *dir)
         for (long k = m->fOff[f]; k < m->fOff[f + 1]; k++)
             if (m->fIdx[k] < 0 || m->fIdx[k] >= m->nPoints) { vz_mesh_free(m); snprintf(m->err, sizeof m->err, "A face uses a point that isn't there"); return false; }
     }
+    return vz_mesh_finish(m);
+}
+
+bool vz_mesh_finish(VzMesh *m)
+{
     for (int d = 0; d < 3; d++) { m->lo[d] = 1e300; m->hi[d] = -1e300; }
     for (long i = 0; i < m->nPoints; i++) for (int d = 0; d < 3; d++) { m->lo[d] = fmin(m->lo[d], m->pt[3 * i + d]); m->hi[d] = fmax(m->hi[d], m->pt[3 * i + d]); }
     if (!face_geometry(m) || !cell_geometry(m) || !adjacency(m)) {
@@ -192,6 +197,19 @@ bool vz_mesh_load(VzMesh *m, const char *dir)
         return false;
     }
     m->ok = true;
+    return true;
+}
+
+/* new point positions (the deformed shape of a part, plan B6): the geometry and the search grid made again; the faces,
+   cells and adjacency stay */
+bool vz_mesh_move(VzMesh *m, const double *pt)
+{
+    memcpy(m->pt, pt, sizeof(double) * 3 * (size_t)m->nPoints);
+    free(m->fCtr); free(m->fArea); free(m->cCtr); free(m->cVol); free(m->grid); free(m->gridOff);
+    m->fCtr = m->fArea = m->cCtr = m->cVol = NULL; m->grid = m->gridOff = NULL;
+    for (int d = 0; d < 3; d++) { m->lo[d] = 1e300; m->hi[d] = -1e300; }
+    for (long i = 0; i < m->nPoints; i++) for (int d = 0; d < 3; d++) { m->lo[d] = fmin(m->lo[d], m->pt[3 * i + d]); m->hi[d] = fmax(m->hi[d], m->pt[3 * i + d]); }
+    if (!face_geometry(m) || !cell_geometry(m) || !build_grid(m)) { m->ok = false; snprintf(m->err, sizeof m->err, "Out of memory"); return false; }
     return true;
 }
 

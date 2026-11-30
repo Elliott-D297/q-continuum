@@ -18,6 +18,10 @@
 #include "festudy.h"
 #include "femesh.h"
 #include "ccxmodel.h"
+#include "ccxfrd.h"
+#include "fereport.h"
+#include "vizfe.h"
+#include "fesweep.h"
 #include "pl_util.h"
 
 static int fails;
@@ -446,6 +450,129 @@ int main(int argc, char **argv)
               "study.ini: the run controls round-trip");
         fe_study_default(&s); fe_study_save(d, &s); char *t = file_of("rc_ini", "study.ini"); bool none = t && !strstr(t, "[run]"); free(t);
         CHECK(none, "study.ini: no [run] section while every control is its default");
+    }
+    /* ---- plan B6: results in the Visualization engine, the frames of a .frd, the report */
+    {
+        VzMesh vm; bool ok = vz_mesh_fe(&vm, &M);
+        double vol = 0; for (long c = 0; c < (ok ? vm.nCells : 0); c++) vol += vm.cVol[c];
+        long nb = ok ? vm.nFaces - vm.nInternal : 0;
+        CHECK(ok && vm.nCells == M.ne && nb == M.nf && vm.nPatch == 6 && fabs(vol - LX * LY * LZ) < 1e-6 * LX * LY * LZ,
+              "viz mesh from the elements: %ld cells, %ld boundary faces (%d), %d patches (6), volume %.6g mm3 (%.0f, every cell outward)", ok ? vm.nCells : 0, nb, M.nf, ok ? vm.nPatch : 0, vol, LX * LY * LZ);
+        int neg = 0; for (long c = 0; c < (ok ? vm.nCells : 0); c++) if (vm.cVol[c] <= 0) neg++;
+        CHECK(ok && !neg, "viz mesh: no cell inside out (%d)", neg);
+        int mapN = 0; for (int i = 0; i < M.n; i++) if (M.id[i] + 1 > mapN) mapN = M.id[i] + 1;
+        int *map = malloc(sizeof(int) * (size_t)mapN); for (int i = 0; i < mapN; i++) map[i] = -1; for (int i = 0; i < M.n; i++) map[M.id[i]] = i;
+        char d[PL_PATH], p[PL_PATH]; CcxFrdIndex x;
+        /* frequency: one frame a mode, the frequencies as values */
+        pl_join(d, sizeof d, Dir, "frequency"); pl_join(p, sizeof p, d, "study.frd");
+        bool fx = ccx_frd_index(p, &x);
+        CHECK(fx && x.nFrames == 4 && x.f[0].type == 2 && x.f[0].num == 1 && fabs(x.f[0].value - f1fe) < 1e-3 && ccx_frame_block(&x.f[0], "DISP"),
+              "frd frames: frequency study, %d frames (4 modes), mode 1 at %.1f Hz", fx ? x.nFrames : 0, fx ? x.f[0].value : 0);
+        if (fx) ccx_frd_index_free(&x);
+        /* buckling: the load's frame, then the factor's */
+        pl_join(d, sizeof d, Dir, "buckling"); pl_join(p, sizeof p, d, "study.frd");
+        fx = ccx_frd_index(p, &x);
+        CHECK(fx && x.nFrames >= 2 && x.f[1].type == 4 && fabs(x.f[1].value - 43140) < 100, "frd frames: buckling, the first factor %.0f", fx && x.nFrames > 1 ? x.f[1].value : 0);
+        if (fx) ccx_frd_index_free(&x);
+        /* thermal stress: held axially and free across, so sxx = -E alpha dT and the others 0: S1 0, S3 -252, Tresca 252 */
+        pl_join(d, sizeof d, Dir, "thermal"); pl_join(p, sizeof p, d, "study.frd");
+        if (ccx_frd_index(p, &x)) {
+            const CcxFrame *f = &x.f[x.nFrames - 1];
+            float *s3 = ccx_frame_field(p, f, FF_S3, map, mapN, M.n, 0), *s1 = ccx_frame_field(p, f, FF_S1, map, mapN, M.n, 0), *tr = ccx_frame_field(p, f, FF_TRESCA, map, mapN, M.n, 0);
+            double a3 = 0, a1 = 0, at = 0; int n = 0;
+            for (int i = 0; s3 && s1 && tr && i < M.n; i++) if (!isnan(s3[i])) { a3 += s3[i]; a1 += s1[i]; at += tr[i]; n++; }
+            if (n) { a3 /= n; a1 /= n; at /= n; }
+            CHECK(n && fabs(a3 + 252) < 0.02 * 252 && fabs(a1) < 0.02 * 252 && fabs(at - 252) < 0.02 * 252, "principal stresses: S3 %.1f (-252), S1 %.2f (0), Tresca %.1f (252) MPa", a3, a1, at);
+            /* the nodal field in the engine: the points exact, a section through the middle */
+            float *T = ccx_frame_field(p, f, FF_TEMP, map, mapN, M.n, 0);
+            VzField vf; bool vok = ok && T && vz_field_nodal(&vf, &vm, T, 1, "Temperature", "K");
+            CHECK(vok && fabs(vf.p[0] - T[0]) < 1e-6 && !strcmp(vf.dims, "K"), "nodal field: the points take the nodes' values, the unit kept");
+            if (vok) vz_field_free(&vf);
+            free(s3); free(s1); free(tr); free(T);
+            ccx_frd_index_free(&x);
+        }
+        /* heat: a section plane at x = 50 through the bar held at 400 and 300 K: 350 K on it */
+        pl_join(d, sizeof d, Dir, "heat_ends"); pl_join(p, sizeof p, d, "study.frd");
+        if (ok && ccx_frd_index(p, &x)) {
+            float *T = ccx_frame_field(p, &x.f[x.nFrames - 1], FF_TEMP, map, mapN, M.n, 0);
+            VzField vf; VzTris t = { 0 };
+            if (T && vz_field_nodal(&vf, &vm, T, 1, "Temperature", "K")) {
+                double o[3] = { 50, 5, 5 }, nn[3] = { 1, 0, 0 };
+                vz_section(&vm, o, nn, &vf, VQ_VALUE, true, &t);
+                VzSurfReport rp; vz_surface_report(&vm, &t, NULL, nn, &rp);
+                CHECK(t.n > 0 && fabs(rp.area - LY * LZ) < 1e-6 * LY * LZ && fabs(rp.mean - 350) < 0.05, "section at x = 50: area %.4f mm2 (100), mean %.3f K (350)", rp.area, rp.mean);
+                vz_tris_free(&t); vz_field_free(&vf);
+            }
+            free(T); ccx_frd_index_free(&x);
+        }
+        /* deformed: the points moved by the displacement, the volume follows */
+        if (ok) {
+            double *pt = malloc(sizeof(double) * 3 * (size_t)vm.nPoints);
+            for (long i = 0; i < vm.nPoints; i++) { pt[3 * i] = vm.pt[3 * i] * 1.1; pt[3 * i + 1] = vm.pt[3 * i + 1]; pt[3 * i + 2] = vm.pt[3 * i + 2]; }
+            bool mv = vz_mesh_move(&vm, pt); double v2 = 0; for (long c = 0; c < vm.nCells; c++) v2 += vm.cVol[c];
+            CHECK(mv && fabs(v2 - 1.1 * LX * LY * LZ) < 1e-6 * LX * LY * LZ, "viz mesh moved (x stretched 10 %%): volume %.6g (%.6g)", v2, 1.1 * LX * LY * LZ);
+            free(pt);
+        }
+        if (ok) vz_mesh_free(&vm);
+        free(map);
+        /* the report: the cantilever's reactions, mass, stress; the frequency study's mass shares */
+        FeStudy s; fe_study_default(&s); s.analysis = AN_STATIC; fix(&s, FX_FIXED, X0); load(&s, LD_FORCE, XL, 100, DIR_MZ);
+        pl_join(d, sizeof d, Dir, "rc_reactions");
+        FeReport r; bool rok = fe_report_make(d, &s, &M, &r);
+        double mass = LX * LY * LZ * 1e-9 * 7850;
+        CHECK(rok && r.nSup == 1 && r.sup[0].have && fabs(r.sup[0].f[2] - 100) < 0.01 && r.loadKnown && fabs(r.load[2] + 100) < 0.01, "report: support 1 takes %.4f N in z, the load %.4f (-100)", rok ? r.sup[0].f[2] : 0, rok ? r.load[2] : 0);
+        CHECK(rok && fabs(r.mass - mass) < 1e-6 * mass, "report: mass %.6g kg (100 x 10 x 10 mm of steel: %.6g)", rok ? r.mass : 0, mass);
+        double sRoot = 100 * LX * (LZ / 2) / I;                 /* the root's bending stress, F L c / I = 60 MPa */
+        CHECK(rok && r.hasS && r.vmMax > 0.9 * sRoot && r.hasU && fabs(r.uMax - dStat) < 0.03 * dStat && r.sfMin > 0,
+              "report: largest stress %.1f MPa (the root's F L c / I %.0f before the corner's peak), tip %.4f mm (%.4f), safety factor %.2f", rok ? r.vmMax : 0, sRoot, rok ? r.uMax : 0, dStat, rok ? r.sfMin : 0);
+        fe_study_default(&s); s.analysis = AN_FREQUENCY; s.modes = 4; fix(&s, FX_FIXED, X0);
+        pl_join(d, sizeof d, Dir, "frequency");
+        rok = fe_report_make(d, &s, &M, &r);
+        CHECK(rok && r.nModes == 4 && fabs(r.hz[0] - f1fe) < 1e-3 && r.mfrac[0][1] > 0.3 && r.mfrac[0][0] < 0.01, "report: 4 modes, mode 1 moves %.0f %% of the mass in y, %.1f %% in x",
+              rok ? 100 * r.mfrac[0][1] : 0, rok ? 100 * r.mfrac[0][0] : 0);
+        Str md; str_init(&md); fe_report_markdown(&r, &s, &md);
+        CHECK(md.s && strstr(md.s, "| 1 | 834.9"), "report: Markdown has the frequency table");
+        str_free(&md);
+    }
+    /* ---- plan B7: studies of a part. A load sweep scales a linear answer exactly; a material sweep's deflection goes as 1 / E */
+    {
+        char pj[PL_PATH], mp[PL_PATH], err[300]; pl_join(pj, sizeof pj, Dir, "sweep_part"); pl_remove_tree(pj); pl_mkdirs(pj);
+        pl_join(mp, sizeof mp, Dir, "bar.qcmesh");
+        char to[PL_PATH]; pl_join(to, sizeof to, pj, "part.qcmesh"); { size_t n; char *b = pl_read_file(mp, &n); pl_write_file(to, b, n); pl_join(to, sizeof to, pj, "bar.qcmesh"); pl_write_file(to, b, n); free(b); }
+        FeStudy s; fe_study_default(&s); s.analysis = AN_STATIC; pl_strlcpy(s.part, "bar.qcmesh", sizeof s.part);
+        fix(&s, FX_FIXED, X0); load(&s, LD_FORCE, XL, 100, DIR_MZ);
+        fe_study_save(pj, &s);
+        char vals[3][64] = { "1", "2", "3" };
+        FeSweep w; bool ok = fe_sweep_create(pj, SW_LOAD, vals, 3, &w, err, sizeof err);
+        FeSweep ls[4]; int nl = fe_sweep_list(pj, ls, 4);
+        CHECK(ok && nl == 1 && ls[0].n == 3 && ls[0].kind == SW_LOAD && !strcmp(ls[0].name, "load-1"), "sweep made: %s, %d variants, listed back", ok ? w.name : err, nl ? ls[0].n : 0);
+        FeSweepRes res[3]; bool all = ok;
+        for (int i = 0; ok && i < 3; i++) {
+            char vd[PL_PATH]; fe_sweep_variant(pj, &w, i, vd, sizeof vd);
+            FeStudy v; fe_study_load(vd, &v);
+            char cmd[PL_PATH * 2];
+            if (!fe_study_write(&v, &M, vd, err, sizeof err)) { all = false; break; }
+            snprintf(cmd, sizeof cmd, "cd '%s' && OMP_NUM_THREADS=2 ccx study > log.calculix.study 2>&1", vd);
+            if (system(cmd)) { all = false; break; }
+            if (!fe_sweep_result(vd, &res[i])) all = false;
+        }
+        CHECK(all && fabs(res[1].q[SQ_U] / res[0].q[SQ_U] - 2) < 1e-4 && fabs(res[2].q[SQ_VM] / res[0].q[SQ_VM] - 3) < 1e-4 && res[0].elems == M.ne,
+              "load sweep: displacement x%.6f at twice the load, stress x%.6f at three times (linear: 2, 3; the .frd keeps 6 figures)", all ? res[1].q[SQ_U] / res[0].q[SQ_U] : 0, all ? res[2].q[SQ_VM] / res[0].q[SQ_VM] : 0);
+        char mv[2][64]; pl_strlcpy(mv[0], CCX_LIB[0].name, 64); pl_strlcpy(mv[1], CCX_LIB[2].name, 64);   /* steel, aluminium */
+        FeSweep wm; ok = fe_sweep_create(pj, SW_MATERIAL, mv, 2, &wm, err, sizeof err);
+        FeSweepRes rm[2]; all = ok;
+        for (int i = 0; ok && i < 2; i++) {
+            char vd[PL_PATH]; fe_sweep_variant(pj, &wm, i, vd, sizeof vd);
+            FeStudy v; fe_study_load(vd, &v);
+            char cmd[PL_PATH * 2];
+            if (!fe_study_write(&v, &M, vd, err, sizeof err)) { all = false; break; }
+            snprintf(cmd, sizeof cmd, "cd '%s' && OMP_NUM_THREADS=2 ccx study > log.calculix.study 2>&1", vd);
+            if (system(cmd) || !fe_sweep_result(vd, &rm[i])) all = false;
+        }
+        double want = CCX_LIB[0].E / CCX_LIB[2].E;
+        CHECK(all && !strcmp(wm.name, "material-1") && fabs(rm[1].q[SQ_U] / rm[0].q[SQ_U] - want) < 0.01 * want,
+              "material sweep: aluminium bends %.3f times as far as steel (E ratio %.3f; Poisson's ratio differs a little)", all ? rm[1].q[SQ_U] / rm[0].q[SQ_U] : 0, want);
+        CHECK(fe_sweep_delete(pj, &wm) && fe_sweep_list(pj, ls, 4) == 1, "sweep deleted: one left");
     }
     femesh_free(&M);
     printf(fails ? "FAILED (%d)\n" : "all ok\n", fails);

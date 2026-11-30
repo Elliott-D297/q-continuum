@@ -132,34 +132,45 @@ static void save_study(void) { fe_study_save(F.proj, &F.s); F.dirty = true; }
 FeStudy *fea_study(const char *proj) { fea_sync(proj); return &F.s; }
 void fea_study_changed(void) { save_study(); }
 int  fea_mesh_nodes(void) { return F.ok ? F.m.n : 0; }
+const FeMesh *fea_mesh(void) { return F.ok ? &F.m : NULL; }
 
 /* ============================================================================ meshing, in the background */
 static bool mesh_busy(void) { return F.pid > 0; }
 
-void fea_mesh_start(const char *proj)
+/* the shell command that meshes proj's part in SALOME (the script written beside it, refine.txt from the mesh now when given);
+   false with why. Shared with the command line (q-continuum fea, plan B8) */
+bool fea_mesh_command(const char *proj, const FeMesh *cur, char *cmd, size_t cap, char *err, int ecap)
 {
-    if (mesh_busy()) { ui_toast(TOAST_INFO, "Already meshing %s", pl_basename(F.jobProj)); return; }
-    if (!A.env.salome[0]) { ui_toast(TOAST_ERR, "Meshing a part needs SALOME (Settings > Programs installs it)"); return; }
+    if (!A.env.salome[0]) { snprintf(err, (size_t)ecap, "Meshing a part needs SALOME (Settings > Programs installs it)"); return false; }
     FeStudy s; fe_study_load(proj, &s);
     char part[PL_PATH], script[PL_PATH], out[PL_PATH], md[PL_PATH];
     pl_join(part, sizeof part, proj, s.part);
-    if (!pl_is_file(part)) { ui_toast(TOAST_ERR, "The part %s is not in the project folder", s.part); return; }
+    if (!pl_is_file(part)) { snprintf(err, (size_t)ecap, "The part %s is not in the project folder", s.part); return false; }
     pl_join(md, sizeof md, proj, ".qc-mesh"); pl_mkdirs(md);
     pl_join(script, sizeof script, md, "fea_mesh.py");
-    if (!pl_write_file(script, (const char *)asset_fea_mesh_py, asset_fea_mesh_py_len)) { ui_toast(TOAST_ERR, "Could not write %s", script); return; }
+    if (!pl_write_file(script, (const char *)asset_fea_mesh_py, asset_fea_mesh_py_len)) { snprintf(err, (size_t)ecap, "Could not write %s", script); return false; }
     pl_join(out, sizeof out, proj, "part.qcmesh");
-    pl_join(F.log, sizeof F.log, proj, "log.mesh");
-    pl_strlcpy(F.jobProj, proj, sizeof F.jobProj);
-    char qi[PL_PATH + 8], qo[PL_PATH + 8], qs[PL_PATH + 8], qp[PL_PATH + 8], qd[PL_PATH + 8], cmd[PL_PATH * 6];
+    char qi[PL_PATH + 8], qo[PL_PATH + 8], qs[PL_PATH + 8], qp[PL_PATH + 8], qd[PL_PATH + 8];
     pl_shell_quote(qi, sizeof qi, part); pl_shell_quote(qo, sizeof qo, out); pl_shell_quote(qs, sizeof qs, A.env.salome);
     pl_shell_quote(qp, sizeof qp, script); pl_shell_quote(qd, sizeof qd, md);
     /* plan B3: the picked faces' points (from the mesh now) and CAD face names, for finer elements there */
     char rf[PL_PATH], qr[PL_PATH + 8], renv[PL_PATH + 24] = "";
     pl_join(rf, sizeof rf, proj, "refine.txt");
+    if (fe_refine_write(&s, cur, proj)) { pl_shell_quote(qr, sizeof qr, rf); snprintf(renv, sizeof renv, "QC_REFINE=%s ", qr); }
+    if (!pl_fmt(cmd, cap, "cd %s && QC_IN=%s QC_OUT=%s QC_SIZE=%g QC_SCALE=%g QC_ORDER=%d %senv -u LD_LIBRARY_PATH -u PYTHONPATH -u PYTHONHOME %s -t "
+                          "--shutdown-servers=1 %s; [ -s %s ]", qd, qi, qo, s.size, s.scale, s.order, renv, qs, qp, qo)) { snprintf(err, (size_t)ecap, "The path is too long"); return false; }
+    return true;
+}
+
+void fea_mesh_start(const char *proj)
+{
+    if (mesh_busy()) { ui_toast(TOAST_INFO, "Already meshing %s", pl_basename(F.jobProj)); return; }
     bool same = F.ok && !strcmp(F.proj, proj);
-    if (fe_refine_write(&s, same ? &F.m : NULL, proj)) { pl_shell_quote(qr, sizeof qr, rf); snprintf(renv, sizeof renv, "QC_REFINE=%s ", qr); }
-    if (!pl_fmt(cmd, sizeof cmd, "cd %s && QC_IN=%s QC_OUT=%s QC_SIZE=%g QC_SCALE=%g QC_ORDER=%d %senv -u LD_LIBRARY_PATH -u PYTHONPATH -u PYTHONHOME %s -t "
-                                "--shutdown-servers=1 %s; [ -s %s ]", qd, qi, qo, s.size, s.scale, s.order, renv, qs, qp, qo)) { ui_toast(TOAST_ERR, "The path is too long"); return; }
+    char cmd[PL_PATH * 6], err[300];
+    if (!fea_mesh_command(proj, same ? &F.m : NULL, cmd, sizeof cmd, err, sizeof err)) { ui_toast(TOAST_ERR, "%s", err); return; }
+    FeStudy s; fe_study_load(proj, &s);
+    pl_join(F.log, sizeof F.log, proj, "log.mesh");
+    pl_strlcpy(F.jobProj, proj, sizeof F.jobProj);
     F.pid = pl_spawn_shell(cmd, F.log);
     F.t0 = GetTime();
     if (F.pid <= 0) ui_toast(TOAST_ERR, "Could not start SALOME");

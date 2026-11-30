@@ -157,7 +157,7 @@ bool fe_report_make(const char *proj, const FeStudy *s, const FeMesh *m, FeRepor
 void fe_report_markdown(const FeReport *r, const FeStudy *s, Str *o)
 {
     str_catf(o, "## %s\n\n", FE_AN_NAME[s->analysis]);
-    str_catf(o, "- Part: %s, %.4g mm³, %.4g kg (%s)\n", s->part, r->volume, r->mass, s->material);
+    str_catf(o, "- Part: %s, %.6g mm³, %.4g kg (%s)\n", s->part, r->volume, r->mass, s->material);
     if (r->hasU && !r->hasPeak) str_catf(o, "- Largest displacement: %.4g mm %s, at (%.4g, %.4g, %.4g) mm\n", r->uMax, r->uWhere, r->uAt[0], r->uAt[1], r->uAt[2]);
     if (r->hasS) str_catf(o, "- Largest von Mises stress: %.4g MPa %s, at (%.4g, %.4g, %.4g) mm\n", r->vmMax, r->vmWhere, r->vmAt[0], r->vmAt[1], r->vmAt[2]);
     if (r->hasS && r->sfMin > 0) str_catf(o, "- Least safety factor against yielding (%.4g MPa): %.3g\n", r->yield, r->sfMin);

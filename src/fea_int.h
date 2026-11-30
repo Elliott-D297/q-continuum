@@ -20,6 +20,8 @@ int      fea_cli_main(int argc, char **argv);   /* q-continuum fea <project> (fe
    the cutback watch while it runs and the fixes when it stopped on one of CalculiX's convergence errors */
 float fea_runctl_panel(const char *proj, float x, float y, float w, bool locked);
 bool  ccx_conv_chart(Rectangle r, const char *dir, const char *job, bool live, LogMon *pm);   /* pm: the log chart's tab */
+bool  fea_write_report(const char *proj, char *out, int ocap, char *err, int ecap);   /* plan B8 */
+bool  fea_export_runsh(const char *proj, char *err, int ecap);
 float fea_sweeps_panel(const char *proj, float x, float y, float w);   /* plan B7: studies of the part */
 float fea_report_panel(const char *proj, float x, float y, float w);   /* plan B6: what the study found */
 float ccx_watch_panel(const char *dir, const char *job, float x, float y, float w, bool live, const char *fatalMsg, bool stopped);

@@ -14,6 +14,7 @@ teaching-tool or OpenFOAM feature-gap work.
 
 **CalculiX part studies** (STL, STEP, SALOME meshes; faces picked in 3-D for fixtures and loads): read `docs/FEA_PLAN.md`
 before touching `page_fea.c`, `femesh.c`, `festudy.c` or `assets/salome/fea_mesh.py`.
+`docs/FEA_GUIDE.md` is the user's guide to part studies and the hand-worked check of every analysis (plan B8).
 
 - `docs/VISUALIZATION.md` (guide) and `docs/VISUALIZATION_PLAN.md` (plan, log): Results > Visualization, `viz.c`, `vizcolor.c`, `page_viz.c`.
 - `docs/BLOCKMESH.md`: the block builder, its templates and extrusion (plan steps 5-6): what it reads and refuses, v2606 facts.

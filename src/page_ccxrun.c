@@ -785,6 +785,7 @@ static bool sweep_run(const char *proj, const FeSweep *w)
         snprintf(log, sizeof log, "studies/%s/log.v%d", w->name, i + 1);
         job_add(j, id, label, cmd, log, true);
     }
+    j->procs = fea_study(proj)->run.threads > 0 ? fea_study(proj)->run.threads : 4;   /* its threads, on cores of their own */
     if (!job_start(j, proj, "", GetTime())) { ui_toast(TOAST_ERR, "Could not start the study"); return false; }
     j->isRun = true;
     ui_toast(TOAST_INFO, "%s started: %d runs, one after another", title, w->n);

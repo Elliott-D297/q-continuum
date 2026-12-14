@@ -105,7 +105,7 @@ configure_file(${QC_ASSETS_C}.tmp ${QC_ASSETS_C} COPYONLY)
 
 # ---------------------------------------------------------------- core (no graphics) + app
 add_library(qc_core STATIC
-  src/pl_util.c src/foamdict.c src/foamcase.c src/runner.c src/env.c src/xmlspan.c src/coupling.c src/safety.c src/precheck.c src/monitor.c src/xsection.c src/explain.c src/physics.c src/fieldinfo.c src/redalert.c src/sweep.c src/demeparams.c src/program.c src/params.c src/textdiff.c src/runlog.c src/plume.c src/cplbuild.c src/stlmesh.c src/meshopts.c src/meshexamples.c src/simsetup.c src/simmodels.c src/qjson.c src/ccxmodel.c src/femesh.c src/festudy.c src/progblank.c src/glossary.c src/working.c src/calc.c src/quality.c src/bmesh.c src/extrude.c src/viz.c src/vizfe.c src/ccxfrd.c src/fereport.c src/fesweep.c src/fehand.c src/fecfd.c src/meshadvice.c src/gci.c src/meshtools.c src/allrun.c src/runctl.c src/chtsetup.c src/teachcases.c src/report.c src/simadopt.c src/femeshq.c src/engine.c
+  src/pl_util.c src/foamdict.c src/foamcase.c src/runner.c src/env.c src/xmlspan.c src/coupling.c src/safety.c src/precheck.c src/monitor.c src/xsection.c src/explain.c src/physics.c src/fieldinfo.c src/redalert.c src/sweep.c src/demeparams.c src/program.c src/params.c src/textdiff.c src/runlog.c src/plume.c src/cplbuild.c src/stlmesh.c src/meshopts.c src/meshexamples.c src/simsetup.c src/simmodels.c src/qjson.c src/ccxmodel.c src/femesh.c src/festudy.c src/progblank.c src/glossary.c src/working.c src/calc.c src/quality.c src/bmesh.c src/extrude.c src/viz.c src/vizfe.c src/ccxfrd.c src/fereport.c src/fesweep.c src/fehand.c src/fecfd.c src/meshadvice.c src/gci.c src/meshtools.c src/allrun.c src/runctl.c src/chtsetup.c src/teachcases.c src/report.c src/simadopt.c src/femeshq.c src/engine.c src/cpucores.c
   ${QC_ASSETS_C})   # the embedded fonts and starters (program.c writes the Chrono starter)
 target_include_directories(qc_core PUBLIC src)
 target_link_libraries(qc_core PUBLIC m)
@@ -165,7 +165,7 @@ function(qc_unit name)
   target_link_libraries(${name} PRIVATE qc_core m)
   qc_target(${name})
 endfunction()
-foreach(t test_foamdict test_logparse test_xml test_coupling test_sync test_tutorials test_oracle test_props test_dictsem test_units test_explain test_sweep test_deme test_program test_params test_textdiff test_plume test_cplbuild test_monitor test_simsetup test_stlmesh test_qjson test_xsection test_meshverdict test_meshopts test_ccxmodel test_femesh test_glossary test_calc test_quality test_bmesh test_extrude test_viz test_meshadvice test_gci test_meshtools test_runctl test_cht test_teach test_report test_fea_an test_engine)
+foreach(t test_foamdict test_logparse test_xml test_coupling test_sync test_tutorials test_oracle test_props test_dictsem test_units test_explain test_sweep test_deme test_program test_params test_textdiff test_plume test_cplbuild test_monitor test_simsetup test_stlmesh test_qjson test_xsection test_meshverdict test_meshopts test_ccxmodel test_femesh test_glossary test_calc test_quality test_bmesh test_extrude test_viz test_meshadvice test_gci test_meshtools test_runctl test_cht test_teach test_report test_fea_an test_engine test_cpucores)
   qc_unit(${t})
 endforeach()
 target_compile_definitions(test_units PRIVATE QC_LOG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/logs")
@@ -188,6 +188,7 @@ add_test(NAME dict_semantics COMMAND test_dictsem)
 add_test(NAME plume COMMAND test_plume)
 add_test(NAME simsetup COMMAND test_simsetup ${QC_SCRATCH})
 add_test(NAME engine COMMAND test_engine ${QC_SCRATCH})
+add_test(NAME cpucores COMMAND test_cpucores ${QC_SCRATCH})
 add_test(NAME units COMMAND test_units ${QC_SCRATCH})
 add_test(NAME programs COMMAND test_program fixtures ${CMAKE_CURRENT_SOURCE_DIR}/tests/programs ${QC_SCRATCH}/programs)
 add_test(NAME textdiff COMMAND test_textdiff)
@@ -207,6 +208,9 @@ foreach(t foamdict logparse xml)
 endforeach()
 get_property(_fast DIRECTORY PROPERTY TESTS)
 set_tests_properties(${_fast} PROPERTIES LABELS fast SKIP_RETURN_CODE 77)   # 77: a tool or the tutorials missing (CI)
+# this machine's cores with Open MPI: a rankfile slot is cpucores' core, two runs' ranks on different cores
+add_test(NAME cpucores_mpi COMMAND bash -c "command -v mpirun > /dev/null || { echo 'SKIP: no mpirun'; exit 77; }; exec $<TARGET_FILE:test_cpucores> ${QC_SCRATCH} --mpi")
+set_tests_properties(cpucores_mpi PROPERTIES LABELS full SKIP_RETURN_CODE 77)
 set(QC_BASHRC ${QC_FOAM_GUESS}/etc/bashrc CACHE FILEPATH "OpenFOAM environment for the tests that run OpenFOAM")
 # the mesh-shape pre-flight checks (mesh overhaul plan step 3): 2-D one cell thick, wedge under 5 degrees, checkMesh 2-D errors
 add_test(NAME preflight_shape COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/preflight_shape.sh $<TARGET_FILE:test_sweep> ${QC_BASHRC} ${QC_SCRATCH})

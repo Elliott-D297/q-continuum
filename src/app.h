@@ -83,6 +83,7 @@ typedef struct {
     int      runProcsFrom;              /* the default it was lowered from for a small mesh (0 = not lowered) */
     long     runProcsCells;             /*   the mesh's cell count behind that                              */
     bool     runProcsDict;              /*   the count came from the case's decomposeParDict                */
+    int      runProcsCapped;            /* the count asked for (dict or typed) when it was lowered to the physical cores (0 = not) */
     bool     runConfirmed;              /* the user accepted overwriting existing results   */
     bool     runPending;                /* start the run on the next Run-page frame          */
     bool     copyPending;               /* copy the open case to the workspace, between frames */

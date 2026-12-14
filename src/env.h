@@ -20,7 +20,8 @@ typedef struct {
     char pvWin[PL_PATH];       /* /mnt/c/Program Files/ParaView 5.x/bin/paraview.exe */
     char code[PL_PATH];
     bool haveWt;
-    int  nCpu;
+    int  nCpu;                 /* PHYSICAL cores (cpucores.c): what runs may use, one process each */
+    int  nThreads;             /* logical CPUs (SMT threads), shown beside the cores */
     char user[64];
     char preciceEnv[PL_PATH];  /* script that puts preCICE on the paths ("" = on the system paths or absent) */
     char preciceVersion[32];   /* "3.4.0", "" if not found                                               */

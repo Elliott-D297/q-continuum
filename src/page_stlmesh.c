@@ -688,6 +688,7 @@ static void generate(Case *c)
     extrude_add_steps(c, A.cj);                            /* an extrusion in the mesh's recipe (Block builder > Extrude) */
     job_add(A.cj, "checkMesh", "checkMesh", cm, "log.checkMesh", false);
     mo_free(&ov);
+    A.cj->procs = STLP.m.mesher == MESHER_SNAPPY ? mesh_procs() : 1;   /* parallel snappy: cores of its own */
     if (job_start(A.cj, c->s.path, app_bashrc(), GetTime())) ui_toast(TOAST_INFO, "Meshing %s: the Run page shows the log", pl_basename(STLP.m.cad[0] ? STLP.m.cad : STLP.m.stl));
     else ui_toast(TOAST_ERR, "Could not start the mesher");
 }

@@ -162,10 +162,13 @@ void page_settings(Rectangle r)
             y += 34;
         }
     }
-    cr = prop_row(x, &y, w, "Default processes", "Used for new parallel runs. This machine has the number of cores shown.", 36);
+    cr = prop_row(x, &y, w, "Default processes", "Used for new parallel runs: at most one per physical core, and each run gets cores of its own.", 36);
     char np[16]; snprintf(np, sizeof np, "%d", A.set.nProcs);
-    if (ui_input(ui_id("np"), (Rectangle){ cr.x, cr.y, 100, 36 }, np, sizeof np, NULL, INPUT_NUMERIC)) { int v = atoi(np); if (v >= 1) { A.set.nProcs = v; settings_save(&A.set); } }
-    char cores[32]; snprintf(cores, sizeof cores, "%d cores", A.env.nCpu);
+    if (ui_input(ui_id("np"), (Rectangle){ cr.x, cr.y, 100, 36 }, np, sizeof np, NULL, INPUT_NUMERIC)) {
+        int v = atoi(np);
+        if (v >= 1) { A.set.nProcs = A.env.nCpu > 0 && v > A.env.nCpu ? A.env.nCpu : v; settings_save(&A.set); }
+    }
+    char cores[64]; snprintf(cores, sizeof cores, "%d physical cores (%d threads)", A.env.nCpu, A.env.nThreads);
     ui_text(F_REG, 13, cores, cr.x + 116, cr.y + 9, TH.text3);
     y += 26;
 

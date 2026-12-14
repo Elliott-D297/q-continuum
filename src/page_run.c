@@ -8,6 +8,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#include "cpucores.h"
 #include "app.h"
 #include "allrun.h"
 #include "program.h"
@@ -172,11 +173,20 @@ static int procs(void)
             int m = (int)procs_for_cells(n, cells, perRank);
             if (m < n) { A.runProcsFrom = n; A.runProcsCells = cells; n = m; }
         }
+        A.runProcsCapped = 0;
+        if (A.env.nCpu > 0 && n > A.env.nCpu) { A.runProcsCapped = n; n = A.env.nCpu; }   /* one process per physical core */
         A.runProcs = n;
     }
     return A.runProcs;
 }
-static void set_procs(int n) { A.runProcs = n < 1 ? 1 : n > 1024 ? 1024 : n; A.runProcsFrom = 0; }
+/* at most one process per physical core (cpucores.h): more only share cores, and each runs at half speed or less */
+static void set_procs(int n)
+{
+    int cap = A.env.nCpu > 0 ? A.env.nCpu : 1024;
+    A.runProcsCapped = n > cap ? n : 0;
+    A.runProcs = n < 1 ? 1 : n > cap ? cap : n;
+    A.runProcsFrom = 0;
+}
 int run_procs_for_check(void) { return procs(); }
 int run_mode_for_queue(void) { return A.cs && A.cs->s.hasAllrun ? A.runMode : -1; }
 
@@ -728,9 +738,9 @@ void start_run(void)
     job_reset(A.cj, c->s.app[0] ? c->s.app : "Allrun");
     build_steps(c, A.cj, np, false);
     int busy = app_jobs_procs();                             /* cores the other runs already use */
+    A.cj->procs = A.runMode == 1 && !allrun_parallel(c) ? 1 : np;   /* before the start: it picks the run's cores */
     if (job_start(A.cj, c->s.path, app_bashrc(), GetTime())) {
         case_pause_clear(c->s.path);
-        A.cj->procs = A.runMode == 1 && !allrun_parallel(c) ? 1 : np;
         A.cj->isRun = true;
         if (A.set.history) {
             char what[160];
@@ -745,6 +755,11 @@ void start_run(void)
             ui_toast(TOAST_WARN, "Runs now use %d processes on %d cores: each will be slower. Fewer processes per run is faster overall.",
                      busy + A.cj->procs, A.env.nCpu);
         else if (A.bgStart) ui_toast(TOAST_INFO, "Queue: started %s (%d step%s)", c->s.name, A.cj->n, A.cj->n == 1 ? "" : "s");
+        else if (A.cj->nCores > 0) {
+            char cl[200]; cpu_cores_text(A.cj->cores, A.cj->nCores, cl, sizeof cl);
+            ui_toast(TOAST_INFO, "Run started: %d step%s, %d processes on physical core%s %s%s", A.cj->n, A.cj->n == 1 ? "" : "s", A.cj->nCores,
+                     A.cj->nCores == 1 ? "" : "s", cl, busy ? " (alongside the other runs)" : "");
+        }
         else ui_toast(TOAST_INFO, "Run started: %d step%s%s", A.cj->n, A.cj->n == 1 ? "" : "s", busy ? " (alongside the other runs)" : "");
     } else ui_toast(TOAST_ERR, "Could not start the run");
 }
@@ -1447,9 +1462,11 @@ void page_run(Rectangle r)
     else if (appSerial) snprintf(pinfo, sizeof pinfo, "%s runs in serial only (it has no -parallel option)", c->s.app);
     else if (A.runProcsFrom > procs()) snprintf(pinfo, sizeof pinfo, "Set to %d, not %d%s: %ld cells is too few to split (aim for %d+ per process)", procs(), A.runProcsFrom,
                                                A.runProcsDict ? " from decomposeParDict" : "", A.runProcsCells, CELLS_PER_RANK);
-    else if (procs() > 1) snprintf(pinfo, sizeof pinfo, "Parallel with mpirun on %d of %d cores", procs(), A.env.nCpu);
+    else if (A.runProcsCapped > procs()) snprintf(pinfo, sizeof pinfo, "Set to %d, not %d: this machine has %d physical cores (%d threads), one process each",
+                                                  procs(), A.runProcsCapped, A.env.nCpu, A.env.nThreads);
+    else if (procs() > 1) snprintf(pinfo, sizeof pinfo, "Parallel with mpirun on %d of %d physical cores, each process on a core of its own", procs(), A.env.nCpu);
     else if (A.runMode == 1) snprintf(pinfo, sizeof pinfo, "Allrun runs in parallel with its own decomposeParDict count");
-    else snprintf(pinfo, sizeof pinfo, "Serial run (%d cores available)", A.env.nCpu);
+    else snprintf(pinfo, sizeof pinfo, "Serial run (%d physical cores available)", A.env.nCpu);
     y += ui_text_wrap(F_REG, 12.5f, pinfo, (Rectangle){ x, y, w, 60 }, 17, TH.text3, true) - 17;
     ui_disable(mine);                                    /* the steps and the Built-in/Allrun choice stay usable */
     y += 32;

@@ -83,8 +83,8 @@ static void build(void)
         A.set.editor[0] ? A.set.editor : e->code[0] ? e->code : "the desktop default (xdg-open)");
     char ws[PL_PATH]; pl_expand_home(ws, sizeof ws, A.set.workspace);
     struct statvfs v; double freeGB = statvfs(ws, &v) == 0 ? (double)v.f_bavail * v.f_frsize / 1e9 : -1;
-    row(1, "This machine", "What the pre-run check sizes runs against.", "%d cores  ·  %.1f GB memory, %.1f GB free  ·  %s%.0f GB free in the workspace",
-        e->nCpu, meminfo("MemTotal"), meminfo("MemAvailable"), e->wsl ? "WSL  ·  " : "", freeGB);
+    row(1, "This machine", "What the pre-run check sizes runs against.", "%d physical cores (%d threads)  ·  %.1f GB memory, %.1f GB free  ·  %s%.0f GB free in the workspace",
+        e->nCpu, e->nThreads, meminfo("MemTotal"), meminfo("MemAvailable"), e->wsl ? "WSL  ·  " : "", freeGB);
     int pk = app_sound_pack(), ds = sound_device_state();
     static const char *const PK[SOUND__N] = { "LCARS", "Stardew", "Pokémon", "JARVIS", "Severance", "Alien", "Pip-Boy", "NERV", "Portal",
                                               "Dark Souls", "Factorio", "Windows 95", "Star Citizen", "Half-Life",

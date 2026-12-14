@@ -3,6 +3,7 @@
 #include "runner.h"
 #include "allrun.h"
 #include "program.h"
+#include "cpucores.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -623,6 +624,47 @@ void cmdlog_script(const CmdRec *r, bool withSetup, char *out, int cap)
     str_free(&b);
 }
 
+/* ---- physical cores (cpucores.h): a job of 2+ processes gets cores no other run has, one process per core ---- */
+static Job *g_live[64];          /* every job started, to leave out the cores of the active ones */
+static int  g_nLive;
+
+static void job_take_cores(Job *j)
+{
+    j->nCores = 0; j->coreList[0] = 0; j->rankfile[0] = 0;
+    const char *off = getenv("QC_NO_PIN");
+    if (j->procs < 2 || (off && *off && strcmp(off, "0"))) return;
+    const CpuTopo *t = cpu_topo();
+    int want = j->procs;
+    if (want > t->nCores || want > (int)(sizeof j->cores / sizeof j->cores[0])) return;   /* more than the machine: the OS spreads them */
+    static bool busy[CPU_MAX];
+    memset(busy, 0, sizeof busy);
+    for (int i = 0; i < g_nLive; i++) {
+        const Job *o = g_live[i];
+        if (o == j || !o->active) continue;
+        for (int k = 0; k < o->nCores; k++) busy[o->cores[k]] = true;
+    }
+    cpu_pinned_cores(t, "/proc", getuid(), busy);    /* runs from before a restart, or from another window */
+    short pick[CPU_MAX];
+    if (!cpu_pick(t, busy, want, pick)) return;      /* not enough free cores: unpinned (the Run page warns) */
+    const char *xc = getenv("XDG_CACHE_HOME");
+    char cache[PL_PATH];
+    if (xc && *xc) pl_join(cache, sizeof cache, xc, "q-continuum"); else snprintf(cache, sizeof cache, "%s/.cache/q-continuum", pl_home());
+    if (!cpu_rankfile_write(cache, pick, want, j->rankfile, sizeof j->rankfile)) { j->rankfile[0] = 0; return; }
+    memcpy(j->cores, pick, sizeof(short) * (size_t)want);
+    j->nCores = want;
+    cpu_list_text(t, pick, want, j->coreList, sizeof j->coreList);
+}
+
+/* the lines that put a step on its job's cores: the shell (and so every program it starts) on one thread of each core;
+   Open MPI, which ignores that and binds from core 0, told rank by rank through the rankfile */
+static void cores_prelude(const Job *j, Str *sc)
+{
+    if (j->nCores < 1) return;
+    char qr[PL_PATH + 8]; pl_shell_quote(qr, sizeof qr, j->rankfile);
+    str_catf(sc, "taskset -cp %s $$ > /dev/null 2>&1\n", j->coreList);
+    str_catf(sc, "export OMPI_MCA_rmaps_rank_file_path=%s QC_CORES=%s\n", qr, j->coreList);
+}
+
 static bool launch(Job *j, double now)
 {
     JobStep *s = &j->steps[j->cur];
@@ -639,6 +681,7 @@ static bool launch(Job *j, double now)
         str_catf(&sc, "if [ -z \"$WM_PROJECT_DIR\" ]; then echo \"Q-Continuum: could not load the OpenFOAM environment from %s\"; "
                       "echo \"Set the right etc/bashrc under Settings.\"; exit 127; fi\n", j->bashrc);
     }
+    cores_prelude(j, &sc);
     str_cat(&sc, s->cmd);
     str_cat(&sc, "\n");
     char logPath[PL_PATH] = "";
@@ -667,6 +710,7 @@ int job_detach(Job *j)
     str_catf(&sc, "while kill -0 %d 2>/dev/null; do sleep 2; done\n", (int)j->pid);
     str_cat(&sc, "[ \"$(cat .qc-step-rc 2>/dev/null)\" = 0 ] || exit 1\n");
     if (j->bashrc[0]) str_catf(&sc, "source %s > /dev/null 2>&1 || exit 1\n", qb);
+    cores_prelude(j, &sc);
     for (int i = j->cur + 1; i < j->n; i++) {
         const JobStep *s = &j->steps[i];
         char ql[PL_PATH + 8];
@@ -688,6 +732,10 @@ bool job_start(Job *j, const char *casePath, const char *bashrc, double now)
     j->active = true;
     j->finished = j->failed = j->stopped = j->stopping = false;
     j->startedAt = now;
+    bool known = false;
+    for (int i = 0; i < g_nLive; i++) if (g_live[i] == j) known = true;
+    if (!known && g_nLive < (int)(sizeof g_live / sizeof g_live[0])) g_live[g_nLive++] = j;
+    job_take_cores(j);
     if (!launch(j, now)) { j->active = false; j->failed = j->finished = true; j->finishedAt = now; return false; }
     /* the mesh made this way is the case's recipe from now on (Run > Export Allrun replays it) */
     if (!strcmp(j->title, "Mesh")) recipe_record(casePath, j, false);

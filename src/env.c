@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "cpucores.h"
 
 /* ============================================================================ detection */
 static void version_from_dir(const char *dir, char *out, int cap)
@@ -151,8 +152,10 @@ void env_detect(Env *e)
             if (glob(pat, 0, NULL, &g) == 0) { if (g.gl_pathc) pl_strlcpy(e->ffmpeg, g.gl_pathv[0], sizeof e->ffmpeg); globfree(&g); }
         }
     }
-    long n = sysconf(_SC_NPROCESSORS_ONLN);
-    e->nCpu = n > 0 ? (int)n : 1;
+    /* cores, not logical CPUs: two ranks on one core's two threads each run at about half speed (cpucores.h) */
+    const CpuTopo *ct = cpu_topo();
+    e->nCpu = ct->nCores > 0 ? ct->nCores : 1;
+    e->nThreads = ct->nCpus > 0 ? ct->nCpus : e->nCpu;
     const char *tc = getenv("QC_TEST_CPUS");
     if (tc && atoi(tc) > 0) e->nCpu = atoi(tc);
     const char *u = getenv("USER");
@@ -282,6 +285,7 @@ void settings_load(Settings *s, const Env *e)
     }
     free(t);
     if (s->nProcs < 1) s->nProcs = 1;
+    if (e && e->nCpu > 0 && s->nProcs > e->nCpu) s->nProcs = e->nCpu;   /* one process per physical core */
     if (s->uiScale < 0.75f || s->uiScale > 2.5f) s->uiScale = 1.0f;
     if (s->pvMode < 0 || s->pvMode > PV_CUSTOM) s->pvMode = PV_AUTO;
     if (s->runSplit < 0.049f || s->runSplit > 0.95f) s->runSplit = 0;

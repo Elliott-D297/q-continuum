@@ -16,6 +16,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include "cpucores.h"
 #include "app.h"
 #include "intro.h"
 #include "rlgl.h"
@@ -620,7 +621,7 @@ static void sc_jarvis(float t)
     float d = lerp(300 * s, 186 * s, eout(seg(t, 1.3f, 1.9f)));
     corners((Rectangle){ C.x - d, C.y - d, 2 * d, 2 * d }, 26 * s, 2.5f * s, al(cy, ease(seg(t, 1.3f, 1.6f))));
     /* the readouts */
-    char cores[64]; snprintf(cores, sizeof cores, "SOLVER CLUSTER ........ %ld CORES", sysconf(_SC_NPROCESSORS_ONLN));
+    char cores[64]; snprintf(cores, sizeof cores, "SOLVER CLUSTER ........ %d CORES", cpu_topo()->nCores);
     const char *L[6] = { "BOOT SEQUENCE ......... INIT", "NAVIER-STOKES CORE .... ONLINE", "MESH GENERATION ....... ONLINE",
                          "PRESSURE-VELOCITY ..... COUPLED", "TURBULENCE MODELS ..... LOADED", cores };
     float lx = 36 * s, ly = H * 0.22f;

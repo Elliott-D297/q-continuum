@@ -133,8 +133,8 @@ bool prog_start_run(const char *path, const char *in, int procs, bool quiet)
         job_add(j, st[i].id, st[i].label, st[i].cmd, st[i].log, st[i].solver);
         if (here) logset_restart(&A.logs, st[i].log);
     }
+    j->procs = procs < 1 ? 1 : procs;                         /* before the start: it picks the run's cores */
     if (!job_start(j, path, "", GetTime())) { ui_toast(TOAST_ERR, "Could not start %s", title); return false; }
-    j->procs = procs < 1 ? 1 : procs;
     j->isRun = true;
     if (A.set.history) {
         char what[160]; snprintf(what, sizeof what, "%s %s, %d %s", prog_info(pg)->name, in, j->procs,

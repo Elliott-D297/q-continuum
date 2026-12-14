@@ -16,3 +16,17 @@ click nav:run
 wait-until page Run
 wait 10
 assert text Set to 1, not 4: 400 cells
+# 2026-12-14: one process per PHYSICAL core (cpucores.c): more is capped, with the reason
+click np-in
+enter 40
+wait 10
+assert text this machine has
+assert text physical cores
+screenshot $OUT/procs_capped.png
+click nav:settings
+wait-until page Settings
+wait 5
+wheel 0 text:Default processes
+wait 5
+assert text physical cores (
+screenshot $OUT/settings_cores.png

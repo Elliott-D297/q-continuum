@@ -117,7 +117,12 @@ typedef struct {
     double  startedAt, finishedAt;
     bool    finished, failed, stopped;
     int     launches;            /* bumped each time a step starts: the app resets that step's log monitor */
-    int     procs;               /* processes it runs on (1 = serial), for the cores-in-use count */
+    int     procs;               /* processes it runs on (1 = serial), for the cores-in-use count; set it BEFORE job_start:
+                                    a job of 2+ gets that many physical cores of its own (cpucores.h)                  */
+    short   cores[256];          /* the physical cores it holds (cpucores.c numbering); nCores 0 = not pinned       */
+    int     nCores;
+    char    coreList[1024];      /* one logical CPU of each core, for taskset: "0,2,4,6"                               */
+    char    rankfile[PL_PATH];   /* its Open MPI rankfile (rank i on core i)                                          */
     bool    isRun;               /* a run of the case (not a tool such as a snapshot): recorded in its history */
     bool    pausing;             /* Pause was pressed: the solver is writing its time step and will end */
     bool    convStop;            /* ... or a monitored value settled ("Stop when converged") */

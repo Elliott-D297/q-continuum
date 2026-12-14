@@ -384,7 +384,31 @@ bool  extrude_add_steps(Case *c, Job *j);               /* page_blocks.c: Genera
 /* page_setup.c: the walls' y+ from a run (mean, greatest) against the setup's wall treatment: a line saying so (out), and
    0 it suits, 1 it doesn't (the line says what to change), -1 nothing to say (laminar, no y+) */
 int   setup_yplus_advice(Case *c, double avg, double max, char *out, size_t cap);
-bool  stlmesh_set_wall_layers(Case *c, double y1, double *first, int *n);
+bool  setup_wall_target(Case *c, double *target, bool *resolved);   /* the y+ the walls want; false laminar or no setup */
+bool  setup_can_resolve_walls(Case *c);            /* its turbulence model can resolve the walls (not k-epsilon, not laminar) */
+void  setup_resolve_walls(Case *c);                /* Walls: Resolved, saved */
+bool  setup_write_case(Case *c);                   /* Write case files, as its button (false: refused, and a toast says why) */
+typedef struct {
+    double first;             /* the first layer, m                                         */
+    int    layers;
+    double stretch;
+    int    refined;           /* levels the walls' surface cells were refined so it grows   */
+    double cell;              /* the surface cell the layers sit on then, m                 */
+    double cells, cellsNow;   /* the mesh's cell estimate with it, and now                  */
+} WallLayerPlan;
+bool  stlmesh_set_wall_layers(Case *c, double y1, WallLayerPlan *p);   /* p optional */
+bool  chart_yplus_now(double *avg, double *max);   /* page_runchart.c: the open case's walls' y+, mean and greatest, as last written */
+bool  chart_yplus_settled(void);                   /* ... and it has settled enough to act on */
+/* prism layers from a first cell: as stlmesh_set_wall_layers sets them, nothing set */
+bool  stlmesh_plan_wall_layers(Case *c, double y1, WallLayerPlan *p);
+void  stlmesh_plan_text(const WallLayerPlan *p, char *out, size_t cap);   /* "14 prism layers from 109 µm ... refined 1 level ..." */
+/* page_yfix.c: the mid-run y+ fix (2026-12-14). Its band over the run chart when the walls' y+ is off target on an STL
+   mesh: Stop, remesh and rerun works out the first cell from the measured y+, sets the mesher's layers, stops the run,
+   cleans, meshes and starts the run again. */
+float yfix_band(Case *c, Rectangle r);              /* drawn at the top of r: the height used (0 none) */
+void  yfix_on_job_finished(const Job *j);           /* app.c: a job ended */
+void  yfix_tick(void);                              /* app.c: each frame, the next stage of a fix under way */
+double stlmesh_region_perim(Case *c, const char *name, double *area);   /* an STL boundary's edge length, m, and area (0 none) */
 bool  stlmesh_gravity(Case *c, double g[3]);                 /* page_stlmesh.c: 9.81 m/s² down the mesher's up direction; false: no STL */
 int   stlmesh_up_axis(Case *c);                              /* page_stlmesh.c: the STL's up axis (0-2) in its view, -1: no STL */
 void  stlmesh_focus(Case *c, int step);                      /* page_stlmesh.c: open a step of its flow (0 geometry, 2 boundaries, 4 generate) */

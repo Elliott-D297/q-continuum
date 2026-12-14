@@ -212,6 +212,13 @@ static void adopt_running(const char *path, const CaseSummary *s)
 {
     if (!s->runningLog[0]) return;
     for (int i = 0; i <= MAX_JOBS; i++) if (A.jobs[i].active && !strcmp(A.jobs[i].casePath, path)) return;
+    /* our own run, just stopped: mpirun has ended, its ranks (in process groups of their own) are still ending on its
+       SIGTERM. Taken over, they showed as a second run that "stopped" a moment later (2026-12-14, the y+ fix). Ranks
+       still going 15 s on are taken over, so Stop reaches them. */
+    for (int i = 0; i <= MAX_JOBS; i++) {
+        const Job *j = &A.jobs[i];
+        if (j->stopped && !j->external && !strcmp(j->casePath, path) && GetTime() - j->finishedAt < 15) return;
+    }
     pid_t pg[8]; int nSolver = 0;
     int n = case_run_groups(path, s->app, pg, 8, &nSolver);
     if (n == 0) return;
@@ -1532,6 +1539,7 @@ static void on_job_finished(Job *j)
     /* a mesh imported: its boundary condition files at once (the setup writes 0/ for its patches) */
     if (here && !j->failed && !j->stopped && !strcmp(j->title, "Mesh") && setup_after_import(A.cs)) case_rescan(A.cs);
     app_movie_finished(j);
+    yfix_on_job_finished(j);
     app_rescan_cases(true);
     /* a desktop notification for a long run, when the window isn't in front (or always, by the setting) */
     double took = j->finishedAt - j->startedAt;
@@ -1622,6 +1630,7 @@ static void frame(void)
         converge_watch(k, j, now);
     }
     PROF("jobs");
+    yfix_tick();
     coupling_frame(now);
     PROF("coupling");
     queue_tick(now);

@@ -105,14 +105,14 @@ configure_file(${QC_ASSETS_C}.tmp ${QC_ASSETS_C} COPYONLY)
 
 # ---------------------------------------------------------------- core (no graphics) + app
 add_library(qc_core STATIC
-  src/pl_util.c src/foamdict.c src/foamcase.c src/runner.c src/env.c src/xmlspan.c src/coupling.c src/safety.c src/precheck.c src/monitor.c src/xsection.c src/explain.c src/physics.c src/fieldinfo.c src/redalert.c src/sweep.c src/demeparams.c src/program.c src/params.c src/textdiff.c src/runlog.c src/plume.c src/cplbuild.c src/stlmesh.c src/meshopts.c src/meshexamples.c src/simsetup.c src/simmodels.c src/qjson.c src/ccxmodel.c src/femesh.c src/festudy.c src/progblank.c src/glossary.c src/working.c src/calc.c src/quality.c src/bmesh.c src/extrude.c src/viz.c src/vizfe.c src/ccxfrd.c src/fereport.c src/fesweep.c src/fehand.c src/fecfd.c src/meshadvice.c src/gci.c src/meshtools.c src/allrun.c src/runctl.c src/chtsetup.c src/teachcases.c src/report.c src/simadopt.c src/femeshq.c src/engine.c src/cpucores.c
+  src/pl_util.c src/foamdict.c src/foamcase.c src/runner.c src/env.c src/xmlspan.c src/coupling.c src/safety.c src/precheck.c src/monitor.c src/xsection.c src/explain.c src/physics.c src/fieldinfo.c src/redalert.c src/sweep.c src/demeparams.c src/program.c src/params.c src/textdiff.c src/runlog.c src/plume.c src/cplbuild.c src/stlmesh.c src/meshopts.c src/meshexamples.c src/simsetup.c src/simmodels.c src/qjson.c src/ccxmodel.c src/femesh.c src/festudy.c src/progblank.c src/glossary.c src/working.c src/calc.c src/quality.c src/bmesh.c src/extrude.c src/viz.c src/vizfe.c src/ccxfrd.c src/fereport.c src/fesweep.c src/fehand.c src/fecfd.c src/meshadvice.c src/gci.c src/meshtools.c src/allrun.c src/runctl.c src/chtsetup.c src/teachcases.c src/report.c src/simadopt.c src/femeshq.c src/engine.c src/cpucores.c src/wallyplus.c
   ${QC_ASSETS_C})   # the embedded fonts and starters (program.c writes the Chrono starter)
 target_include_directories(qc_core PUBLIC src)
 target_link_libraries(qc_core PUBLIC m)
 
 add_executable(q-continuum
   src/app.c src/app_widgets.c src/suggest.c src/ui.c src/input.c src/script.c
-  src/page_cases.c src/page_case.c src/page_bc.c src/page_dicts.c src/page_run.c src/logview.c src/undo.c src/actions.c src/palette.c src/page_settings.c src/page_env.c src/texteditor.c src/page_coupling.c src/page_salome.c src/page_history.c src/page_queue.c src/page_studies.c src/page_deme.c src/page_prog.c src/page_review.c src/page_away.c src/flavour.c src/logo.c src/terms.c src/page_movie.c src/page_xsection.c src/page_meshview.c src/orbit.c src/tour.c src/sound.c src/page_stlmesh.c src/page_setup.c src/salometool.c src/page_meshquality.c src/page_meshadv.c src/intro.c src/page_results.c src/gpu.c src/page_fea.c src/teach.c src/page_calc.c src/page_blocks.c src/page_viz.c src/vizcolor.c src/page_meshadvice.c src/page_meshtools.c src/page_runctl.c src/page_cht.c src/page_runchart.c src/page_setup_steps.c src/page_stlview.c src/page_ccxrun.c src/fea_cli.c)
+  src/page_cases.c src/page_case.c src/page_bc.c src/page_dicts.c src/page_run.c src/logview.c src/undo.c src/actions.c src/palette.c src/page_settings.c src/page_env.c src/texteditor.c src/page_coupling.c src/page_salome.c src/page_history.c src/page_queue.c src/page_studies.c src/page_deme.c src/page_prog.c src/page_review.c src/page_away.c src/flavour.c src/logo.c src/terms.c src/page_movie.c src/page_xsection.c src/page_meshview.c src/orbit.c src/tour.c src/sound.c src/page_stlmesh.c src/page_setup.c src/salometool.c src/page_meshquality.c src/page_meshadv.c src/intro.c src/page_results.c src/gpu.c src/page_fea.c src/teach.c src/page_calc.c src/page_blocks.c src/page_viz.c src/vizcolor.c src/page_meshadvice.c src/page_meshtools.c src/page_runctl.c src/page_cht.c src/page_runchart.c src/page_yfix.c src/page_setup_steps.c src/page_stlview.c src/page_ccxrun.c src/fea_cli.c)
 target_link_libraries(q-continuum PRIVATE qc_core raylib)
 target_compile_definitions(q-continuum PRIVATE QC_VERSION="${PROJECT_VERSION}")
 
@@ -165,7 +165,7 @@ function(qc_unit name)
   target_link_libraries(${name} PRIVATE qc_core m)
   qc_target(${name})
 endfunction()
-foreach(t test_foamdict test_logparse test_xml test_coupling test_sync test_tutorials test_oracle test_props test_dictsem test_units test_explain test_sweep test_deme test_program test_params test_textdiff test_plume test_cplbuild test_monitor test_simsetup test_stlmesh test_qjson test_xsection test_meshverdict test_meshopts test_ccxmodel test_femesh test_glossary test_calc test_quality test_bmesh test_extrude test_viz test_meshadvice test_gci test_meshtools test_runctl test_cht test_teach test_report test_fea_an test_engine test_cpucores)
+foreach(t test_foamdict test_logparse test_xml test_coupling test_sync test_tutorials test_oracle test_props test_dictsem test_units test_explain test_sweep test_deme test_program test_params test_textdiff test_plume test_cplbuild test_monitor test_simsetup test_stlmesh test_qjson test_xsection test_meshverdict test_meshopts test_ccxmodel test_femesh test_glossary test_calc test_quality test_bmesh test_extrude test_viz test_meshadvice test_gci test_meshtools test_runctl test_cht test_teach test_report test_fea_an test_engine test_cpucores test_wallyplus)
   qc_unit(${t})
 endforeach()
 target_compile_definitions(test_units PRIVATE QC_LOG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/logs")
@@ -189,6 +189,7 @@ add_test(NAME plume COMMAND test_plume)
 add_test(NAME simsetup COMMAND test_simsetup ${QC_SCRATCH})
 add_test(NAME engine COMMAND test_engine ${QC_SCRATCH})
 add_test(NAME cpucores COMMAND test_cpucores ${QC_SCRATCH})
+add_test(NAME wallyplus COMMAND test_wallyplus)
 add_test(NAME units COMMAND test_units ${QC_SCRATCH})
 add_test(NAME programs COMMAND test_program fixtures ${CMAKE_CURRENT_SOURCE_DIR}/tests/programs ${QC_SCRATCH}/programs)
 add_test(NAME textdiff COMMAND test_textdiff)
@@ -280,9 +281,10 @@ add_test(NAME stlmesh_smooth COMMAND test_stlmesh smooth ${CMAKE_CURRENT_SOURCE_
 set_tests_properties(stlmesh_smooth PROPERTIES LABELS fast)
 # small end caps on long pipes stay their own regions (inlets), not folded into the wall as slivers (user, 2026-11-20)
 add_test(NAME stlmesh_regions COMMAND test_stlmesh regions ${QC_SCRATCH}/stl_regions)
+add_test(NAME stlmesh_calib COMMAND test_stlmesh calib ${QC_SCRATCH}/stl_calib)
 add_test(NAME stlmesh_handedit COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/stlmesh_handedit.sh $<TARGET_FILE:test_stlmesh> ${QC_SCRATCH})
 set_tests_properties(stlmesh_handedit PROPERTIES LABELS fast)
-set_tests_properties(stlmesh_regions PROPERTIES LABELS fast)
+set_tests_properties(stlmesh_regions stlmesh_calib PROPERTIES LABELS fast)
 add_test(NAME meshopts COMMAND test_meshopts ${QC_SCRATCH})
 # the glossary and "show the working" (mesh overhaul plan step 1); every [[term]] in src/ must be an entry
 add_test(NAME glossary COMMAND test_glossary ${CMAKE_CURRENT_SOURCE_DIR}/src)

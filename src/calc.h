@@ -107,6 +107,7 @@ typedef struct {
 
 bool calc_cost(const CalcCostIn *in, CalcCostOut *out, Working *wk);
 double calc_mesh_mb(double cells);        /* snappyHexMesh's peak memory for a mesh of that many cells, MB */
+double calc_mesh_mb_np(double cells, int np);   /* the same on np processes, all of them together */
 
 /* ---------------------------------------------------------------- dimensionless numbers */
 enum { CN_RE = 0, CN_MA, CN_PR, CN_RA, CN_RI, CN_FR, CN_WE, CN_CO, CN__N };

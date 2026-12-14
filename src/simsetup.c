@@ -1032,6 +1032,8 @@ static double inlet_speed(const SimSetup *s, const SimBoundary *b, double *mach)
     return u;
 }
 
+double sim_inlet_speed(const SimSetup *s, const SimBoundary *b) { return inlet_speed(s, b, NULL); }
+
 double sim_ref_speed(const SimSetup *s)
 {
     double U = vlen(s->U0);

@@ -13,6 +13,7 @@
 #include <string.h>
 #include <strings.h>
 #include <glob.h>
+#include <sys/stat.h>
 #include "stlmesh.h"
 #include "simsetup.h"
 #include "meshopts.h"
@@ -357,6 +358,51 @@ static void split_as_one(Stl *s)
         R->area += a;
     }
     s->area = R->area;
+}
+
+/* each region's perimeter (m): the length of its edges whose other triangle is in another region, or none (an open edge).
+   An inlet's hydraulic diameter is 4 A / P (the y+ helper, 2026-12-14). per: nRegions values. */
+bool stl_region_perimeters(const Stl *s, double *per)
+{
+    for (int r = 0; r < s->nRegions; r++) per[r] = 0;
+    if (!s->region || s->nTri <= 0) return false;
+    int N = s->nTri, nv = 0;
+    int *vid = weld(s, &nv);
+    size_t ne = 3 * (size_t)N, cap = 1;
+    while (cap < ne * 2) cap <<= 1;
+    int64_t *ek = malloc(sizeof(int64_t) * cap);
+    int *r0 = malloc(sizeof(int) * cap), *r1 = malloc(sizeof(int) * cap), *ec = calloc(cap, sizeof(int));
+    float *len = malloc(sizeof(float) * cap);
+    bool ok = vid && ek && r0 && r1 && ec && len;
+    if (ok) {
+        for (size_t i = 0; i < cap; i++) ek[i] = -1;
+        for (int t = 0; t < N; t++)
+            for (int e = 0; e < 3; e++) {
+                int a = vid[3 * t + e], b = vid[3 * t + (e + 1) % 3];
+                if (a == b) continue;
+                if (a > b) { int x = a; a = b; b = x; }
+                int64_t key = (int64_t)a * nv + b;
+                size_t j = mix64((uint64_t)key) & (cap - 1);
+                while (ek[j] != -1 && ek[j] != key) j = (j + 1) & (cap - 1);
+                if (ek[j] == -1) {
+                    const float *p = s->tri + 9 * (size_t)t + 3 * e, *q = s->tri + 9 * (size_t)t + 3 * ((e + 1) % 3);
+                    ek[j] = key; r0[j] = s->region[t]; r1[j] = -1;
+                    len[j] = sqrtf((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]));
+                } else if (ec[j] == 1) r1[j] = s->region[t];
+                ec[j]++;
+            }
+        for (size_t j = 0; j < cap; j++) {
+            if (ek[j] == -1) continue;
+            int a = r0[j], b = r1[j];
+            if (ec[j] == 1) { if (a >= 0 && a < s->nRegions) per[a] += len[j]; }
+            else if (ec[j] == 2 && a != b) {
+                if (a >= 0 && a < s->nRegions) per[a] += len[j];
+                if (b >= 0 && b < s->nRegions) per[b] += len[j];
+            }
+        }
+    }
+    free(vid); free(ek); free(r0); free(r1); free(ec); free(len);
+    return ok;
 }
 
 void stl_split(Stl *s, double angleDeg)
@@ -1349,6 +1395,107 @@ double mesher_estimate_cells(const MeshCfg *m, const Stl *s)
         n += wallA / (h * h) * m->layers * (m->mesher == MESHER_POLY ? 0.5 : 1);
     }
     return n;
+}
+
+void mesher_estimate_parts(const MeshCfg *m, const Stl *s, double *core, double *layers)
+{
+    MeshCfg bare = *m;
+    bare.prism = false;
+    double all = mesher_estimate_cells(m, s), c = mesher_estimate_cells(&bare, s);
+    if (core) *core = c;
+    if (layers) *layers = fmax(0, all - c);
+}
+
+static void estimate_path(const char *casePath, char *out, size_t cap) { pl_join(out, cap, casePath, "mesher/estimate.txt"); }
+
+void mesher_record_estimate(const char *casePath, const MeshCfg *m, const Stl *s, bool layersOnly)
+{
+    double c, l; mesher_estimate_parts(m, s, &c, &l);
+    char p[PL_PATH]; estimate_path(casePath, p, sizeof p);
+    char t[PL_PATH + 300];
+    int n = snprintf(t, sizeof t, "# Q-Continuum: the cell estimate this mesh was generated from (the next estimate learns from what snappy made)\n"
+                     "stl = %s\nmesher = %d\nlayers_on = %d\nlayers_only = %d\ncore = %.0f\nlayer_cells = %.0f\n", m->stl, m->mesher,
+                     m->prism && m->layers > 0, layersOnly ? 1 : 0, c, l);
+    if (n > 0 && n < (int)sizeof t) pl_write_file(p, t, (size_t)n);
+}
+
+/* the last "<what> : cells:N" in a log, 0 when none */
+static double log_cells(const char *path, const char *what)
+{
+    char *t = pl_read_file(path, NULL);
+    if (!t) return 0;
+    double n = 0;
+    size_t wl = strlen(what);
+    for (const char *p = t; (p = strstr(p, what)); p += wl) {
+        const char *c = strstr(p, "cells:");
+        const char *nl = strchr(p, '\n');
+        if (c && (!nl || c < nl)) n = atof(c + 6);
+    }
+    free(t);
+    return n;
+}
+
+static long long mtime_ns(const char *p)
+{
+    struct stat st;
+    if (stat(p, &st) != 0) return 0;
+    return (long long)st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
+}
+
+bool mesher_calib_load(const char *casePath, const MeshCfg *m, MeshCalib *k)
+{
+    memset(k, 0, sizeof *k);
+    k->kCore = k->kLayers = 1;
+    if (m->mesher != MESHER_SNAPPY || m->twoD) return false;
+    char ep[PL_PATH]; estimate_path(casePath, ep, sizeof ep);
+    char *t = pl_read_file(ep, NULL);
+    if (!t) return false;
+    char stl[PL_PATH] = ""; double eCore = 0, eLay = 0; int mesher = -1, layersOn = 0, layersOnly = 0;
+    for (char *line = strtok(t, "\n"); line; line = strtok(NULL, "\n")) {
+        char *eq = strchr(line, '=');
+        if (line[0] == '#' || !eq) continue;
+        *eq = 0;
+        char *key = line, *v = eq + 1;
+        pl_trim_inplace(key); pl_trim_inplace(v);
+        if (!strcmp(key, "stl")) pl_strlcpy(stl, v, sizeof stl);
+        else if (!strcmp(key, "mesher")) mesher = atoi(v);
+        else if (!strcmp(key, "layers_on")) layersOn = atoi(v);
+        else if (!strcmp(key, "layers_only")) layersOnly = atoi(v);
+        else if (!strcmp(key, "core")) eCore = atof(v);
+        else if (!strcmp(key, "layer_cells")) eLay = atof(v);
+    }
+    free(t);
+    if (strcmp(stl, m->stl) || mesher != MESHER_SNAPPY || !(eCore > 0)) return false;     /* another part, or not snappy */
+    char ls[PL_PATH], ll[PL_PATH];
+    pl_join(ls, sizeof ls, casePath, "log.snappyHexMesh");
+    pl_join(ll, sizeof ll, casePath, "log.snappyLayers");
+    long long te = mtime_ns(ep), ts = mtime_ns(ls), tl = mtime_ns(ll);
+    /* not meshed since it was recorded (or that mesh failed early); Redo the layers leaves log.snappyHexMesh as it was */
+    if (!ts || (layersOnly ? tl < te : ts < te)) return false;
+    double snapped = log_cells(ls, "Snapped mesh");
+    if (!(snapped > 0)) return false;
+    k->have = true;
+    k->core = snapped;
+    k->kCore = fmin(8, fmax(0.125, snapped / eCore));
+    if (layersOn && eLay > 0 && tl >= te) {
+        double layered = log_cells(ll, "Layer mesh");
+        if (layered > 0) {
+            k->layers = fmax(0, layered - snapped);
+            k->layerShare = k->layers / eLay;
+            k->kLayers = fmin(4, fmax(0.02, k->layerShare));
+        }
+    }
+    return true;
+}
+
+double mesher_estimate_calibrated(const MeshCfg *m, const Stl *s, const MeshCalib *k, double *core, double *layers)
+{
+    double c, l;
+    mesher_estimate_parts(m, s, &c, &l);
+    if (k && k->have) { c *= k->kCore; l *= k->kLayers; }
+    if (core) *core = c;
+    if (layers) *layers = l;
+    return c + l;
 }
 
 /* ============================================================================ writing */

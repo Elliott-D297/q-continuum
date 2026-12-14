@@ -105,7 +105,7 @@ bool g_ui_no_input = false;
  * previous frame's complete list. */
 #define REG_MAX 4096
 #define TXT_MAX 6000
-typedef struct { char s[96]; Rectangle r, vis; int layer; } RegText;
+typedef struct { char s[192]; Rectangle r, vis; int layer; } RegText;
 static UiWidget regW[2][REG_MAX]; static int nRegW[2];
 static RegText regT[2][TXT_MAX]; static int nRegT[2];
 static int regCur;
@@ -131,7 +131,7 @@ static void reg_text(const char *s, Rectangle r)
 {
     if (!g_ui_no_input || nRegT[regCur] >= TXT_MAX) return;
     RegText *t = &regT[regCur][nRegT[regCur]++];
-    { size_t n = strlen(s); if (n >= sizeof t->s) n = sizeof t->s - 1; memcpy(t->s, s, n); t->s[n] = 0; }   /* journeys match the first 96 characters */
+    { size_t n = strlen(s); if (n >= sizeof t->s) n = sizeof t->s - 1; memcpy(t->s, s, n); t->s[n] = 0; }   /* journeys match the first 191 bytes (a wrapped line of UTF-8 at a large scale) */
     Rectangle win = { 0, 0, (float)GetScreenWidth(), (float)GetScreenHeight() };
     t->r = to_screen(r); t->vis = intersect(intersect(t->r, to_screen(ui_clip_rect())), win); t->layer = U.layer;
 }
@@ -2498,6 +2498,7 @@ void ui_toast(int kind, const char *fmt, ...)
 {
     char msg[sizeof U.toasts[0].msg];
     va_list ap; va_start(ap, fmt); vsnprintf(msg, sizeof msg, fmt, ap); va_end(ap);
+    if (getenv("QC_TOAST_DEBUG")) fprintf(stderr, "TOAST %d: %s\n", kind, msg);   /* journeys: what the toasts said, in journey.log */
     for (int i = 0; i < U.nToasts; i++)                   /* the same message again: refresh it rather than stack a copy */
         if (U.toasts[i].kind == kind && !strcmp(U.toasts[i].msg, msg)) { U.toasts[i].t0 = U.time > 0 ? U.time : GetTime(); return; }
     if (ui_sound_hook && kind == TOAST_ERR) ui_sound_hook(UI_SND_ERROR);

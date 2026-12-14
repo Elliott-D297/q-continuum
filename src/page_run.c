@@ -352,6 +352,13 @@ static bool allrun_needs_script_cached(const Case *c, char *why, int cap)
     return val;
 }
 
+/* the mesh was just made (the y+ fix, page_yfix.c): the run uses it, not a new one. The page's own check of the mesh
+   (init_steps) runs when the page is drawn, which may be after the run has started */
+void run_mesh_steps_off(void)
+{
+    A.stepOn[ST_BLOCKMESH] = A.stepOn[ST_FEATURES] = A.stepOn[ST_SNAPPY] = false;
+}
+
 static void init_steps(void)
 {
     /* the mesh steps follow whether there is a mesh: chosen when the page first opened, they also change when the mesh is

@@ -1,0 +1,120 @@
+# The mid-run y+ fix (2026-12-14, page_yfix.c), on the STL box (1 inlet, 2 outlets, walls) meshed with prism layers and
+# run with simpleFoam, k-omega SST. Once the walls' y+ has settled off target a band over the run chart offers the fix.
+# 1. Automatic walls (wall functions, y+ 50 wanted) at 1 m/s: y+ about 1.3 is too fine for them and right for resolved
+#    walls: "Stop, resolve and rerun" sets Walls: Resolved and starts over on the same mesh, and the band goes.
+# 2. Resolved walls at 20 m/s: y+ far above 1: "Stop, remesh and rerun" works out the first cell from the measured y+,
+#    sets the mesher's layers, stops, cleans, meshes again and starts over.
+budget p95 80 max 800
+shell python3 "$QC_TESTS/tools/gen_named_box.py" $SB/ws/box.stl && for d in yf yf2; do mkdir -p $SB/ws/$d/system && printf 'FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }\napplication simpleFoam;\nstartTime 0;\nendTime 10;\ndeltaT 1;\nwriteControl timeStep;\nwriteInterval 10;\n' > $SB/ws/$d/system/controlDict; done && printf '[simulation]\nturbulence = kOmegaSST\nwall_treatment = resolved\n\n[boundary Inlet]\nrole = inlet\ninlet = speed\nspeed = 20\n' > $SB/ws/yf2/simulation.ini
+open $SB/ws/yf
+click nav:mesh
+wait-until page Mesh
+click text:STL mesher
+wait 5
+click stl-path
+enter $SB/ws/box.stl
+wait 10
+click stl-next
+wait 3
+click stl-next
+wait 5
+click stl-name-kinds
+wait 5
+click stl-next
+wait 3
+click stl-next
+wait 5
+click stl-gen
+wait-until job running timeout 20
+wait-until job finished timeout 900
+assert log log.checkMesh Mesh OK.
+wait 10
+click wf-next
+wait 30
+assert file 0/U
+shell foamDictionary system/controlDict -entry endTime -set 3000 > /dev/null; foamDictionary system/controlDict -entry writeInterval -set 2 > /dev/null
+click nav:run
+wait-until page Run
+click run-go
+wait-until job running timeout 60
+wait-until text Fix the y+ on the walls? timeout 900
+assert text Stop, resolve and rerun
+screenshot $OUT/1_resolve_band.png
+click yfix-go
+wait-until text Fixing the walls' y+ timeout 30
+screenshot $OUT/2_resolving.png
+wait-until not text Fixing the walls' y+ timeout 300
+assert log simulation.ini wall_treatment = resolved
+wait-until job running timeout 60
+sleep 20
+assert not text Fix the y+ on the walls?
+screenshot $OUT/3_resolved.png
+click run-stop
+wait-until job stopped timeout 60
+# 2: remesh
+open $SB/ws/yf2
+click nav:mesh
+wait-until page Mesh
+click text:STL mesher
+wait 5
+click stl-path
+enter $SB/ws/box.stl
+wait 10
+click stl-next
+wait 3
+click stl-next
+wait 5
+click stl-name-kinds
+wait 5
+click stl-next
+wait 3
+click stl-next
+wait 5
+click stl-gen
+wait-until job running timeout 20
+wait-until job finished timeout 900
+assert log log.checkMesh Mesh OK.
+wait 10
+click wf-next
+wait 30
+assert file 0/U
+shell foamDictionary system/controlDict -entry endTime -set 3000 > /dev/null; foamDictionary system/controlDict -entry writeInterval -set 2 > /dev/null
+click nav:run
+wait-until page Run
+click run-go
+wait-until job running timeout 60
+shell grep '^prism_layers' mesher/mesher.ini > $OUT/layers.before; touch $OUT/t0
+wait-until log log.simpleFoam Time = 30 timeout 300
+shell grep 'y+ :' log.simpleFoam | tail -3 > $OUT/yplus.before
+wait-until text Fix the y+ on the walls? timeout 900
+assert text Stop, remesh and rerun
+screenshot $OUT/4_remesh_band.png
+dump $OUT/4_remesh_band.txt
+click yfix-go
+wait-until text Fixing the walls' y+ timeout 30
+screenshot $OUT/5_remeshing.png
+wait-until not text Fixing the walls' y+ timeout 900
+shell rm -f yf.ok; grep '^prism_layers' mesher/mesher.ini > $OUT/layers.after; ! cmp -s $OUT/layers.before $OUT/layers.after && [ log.checkMesh -nt $OUT/t0 ] && grep -q 'Mesh OK' log.checkMesh && touch yf.ok
+assert file yf.ok
+wait-until job running timeout 60
+# the rerun on the new mesh (the walls refined so the thin first layer grows: 2026-12-14 the old plan's 22 layers
+# collapsed and the y+ went from 19 to 90): each wall's mean y+ under 5, from about 19 (most of the layers grow; the
+# box's sharp corners keep a few cells without, so a second fix brings it nearer 1)
+wait-until log log.simpleFoam Time = 150 timeout 600
+shell rm -f yp.ok; grep 'y+ :' log.simpleFoam | tail -3 | sed 's/.*average = //' | awk '{ if ($1 > 5 || $1 < 0.2) bad = 1 } END { exit bad }' && touch yp.ok; grep 'y+ :' log.simpleFoam | tail -3 > $OUT/yplus.after
+assert file yp.ok
+screenshot $OUT/6_rerun.png
+click run-stop
+wait-until job stopped timeout 60
+# Physics > Setup's y+ helper on this case: from its openings (the box's inlet, through its hydraulic diameter from the
+# STL) and the y+ the run just measured on this mesh
+click nav:physics
+wait 10
+click su-step#0
+wait 10
+assert text set by Inlet, where the walls are sheared the most
+note on a tall UI the Walls row is below the fold: scroll it into view
+wheel -5 text:Models
+wait 10
+wait-until text The last run on this mesh measured timeout 10
+screenshot $OUT/7_yplus_helper.png

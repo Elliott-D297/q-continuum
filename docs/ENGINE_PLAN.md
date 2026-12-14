@@ -93,3 +93,10 @@ and reports.
   `engine`, fast), `docs/ENGINE_GUIDE.md` (hand checks). Found: the team MATLAB's q_in is per kg of air (labelled per kg
   of charge), 1.4 % high at phi 0.5 H2; QC uses per kg of charge. Constant-k adiabatic peaks read high (default
   gasoline 104 bar), so they are labelled as references. No UI yet (E0 is core only). Next: E1, the cylinder mesher.
+- 2026-12-14 (side requests, not plan steps, on this branch): runs pinned to physical cores, one process each, two runs
+  never sharing a core (`src/cpucores.c`; f189bfb). The cell estimate: the parallel snappy pipeline lost cellLevel
+  between its stages, so layers collapsed (fixed: the layers run on the snap stage's processor meshes); the estimate
+  shows core and layer cells and learns from the case's last mesh; snappy's memory per process. y+: the helper works
+  from the case's openings (`src/wallyplus.c`), and a band over the run chart offers to stop, remesh and rerun when the
+  walls' y+ settles off target (`src/page_yfix.c`), with layers snappy can grow (refining the walls' cells when the
+  first layer would be thinner than 0.025 of its cell). All in docs/CALCULATORS.md section 1. E1 still needs the OK.

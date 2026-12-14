@@ -179,8 +179,8 @@ static void go(const MaOut *o)
         if (stlmesh_suggest(c, o->mesher, o->layers)) ui_toast(TOAST_OK, "STL mesher: %s%s", MESHERS[o->mesher].shortName, o->layers ? ", prism layers on" : "");
         else { stlmesh_choose(); ui_toast(TOAST_INFO, "Pick the part's file first; then %s on Mesh settings", MESHERS[o->mesher].shortName); }
         if (o->layers && o->h1 > 0) {
-            double f; int k;
-            if (stlmesh_set_wall_layers(c, o->h1, &f, &k)) ui_toast(TOAST_OK, "STL mesher: %d prism layers from a first cell of %.3g mm", k, f * 1e3);
+            WallLayerPlan lp; char pt[300];
+            if (stlmesh_set_wall_layers(c, o->h1, &lp)) { stlmesh_plan_text(&lp, pt, sizeof pt); ui_toast(TOAST_OK, "STL mesher: %s", pt); }
         }
         break;
     case MA_GO_IMPORT:

@@ -11,6 +11,7 @@
 #include "calc.h"
 #include "precheck.h"
 #include "simsetup.h"
+#include "wallyplus.h"
 #include "teach.h"
 
 enum { FLU_CASE = CF__N, FLU_CUSTOM, FLU__N };
@@ -28,7 +29,7 @@ static struct {
     double cells, steps, nOuter, procs; int solver;
     double dT, g, dt, dx;
     int dimSel;
-    char from[300];                  /* where the numbers came from                    */
+    char from[520];                  /* where the numbers came from                    */
     bool stl;                        /* the open case is an STL mesher case: the layers can be sent */
     UiScroll sc;
 } C = { .fluid = CF_AIR, .rho = 1.204, .mu = 1.825e-5, .cp = 1007, .k = 0.02514, .beta = 3.411e-3, .sigma = 0, .c = 343.2,
@@ -63,7 +64,7 @@ static void fill_from_case(void)
     stlmesh_patches(c, pa, 0, &size, &ext);
     SimSetup s;
     bool have = sim_load(c->s.path, &s, size);
-    char parts[220] = "";
+    char parts[400] = "";
     if (have) {
         CalcFluid f = { "case", "This case", "", s.T0 > 0 ? s.T0 : 293.15, s.rho, s.nu * s.rho, s.cp, s.kappa, s.beta, 0, 0 };
         bool gas = sim_is_gas(&s);
@@ -90,15 +91,25 @@ static void fill_from_case(void)
         if (s.energy != EN_OFF && fabs(s.T0 - s.Tref) > 0.01) C.dT = fabs(s.T0 - s.Tref);
         snprintf(parts, sizeof parts, "the fluid, %.3g m/s inflow, y+ %g", U > 0 ? U : C.U, C.yplus);
     }
-    /* the length: an internal flow's inlet diameter, an external part's size */
+    /* the length: an internal flow's most-sheared opening (its speed and hydraulic diameter from the STL, as the Setup
+       page's y+ helper: wallyplus.h), an external part's size */
     double D = 0;
-    if (have && !ext)
-        for (int i = 0; i < s.nB && !(D > 0); i++)
-            if (s.b[i].role == ROLE_INLET) D = s.b[i].dh > 0 ? s.b[i].dh : s.b[i].area > 0 ? sqrt(4 * s.b[i].area / M_PI) : 0;
+    WpOut wo;
+    if (have && !ext) {
+        for (int i = 0; i < s.nB; i++) {
+            double a = 0, p = stlmesh_region_perim(c, s.b[i].name, &a);
+            if (p > 0) s.b[i].perim = p;
+            if (!(s.b[i].area > 0) && a > 0) s.b[i].area = a;
+        }
+        if (sim_wall_design(&s, true, size, &wo) && wo.gov >= 0) { D = wo.p[wo.gov].D; C.U = wo.p[wo.gov].U; }
+    }
     if (size > 0) {
         C.flow = !ext && D > 0 ? CW_PIPE : CW_PLATE;
         C.L = C.flow == CW_PIPE ? D : size;
-        char t[80]; snprintf(t, sizeof t, "%s%s %.3g m", parts[0] ? ", " : "", C.flow == CW_PIPE ? "inlet diameter" : "part length", C.L);
+        char t[160];
+        if (C.flow == CW_PIPE) snprintf(t, sizeof t, "%s%s at %.3g m/s through %.3g m (its walls are sheared the most)", parts[0] ? ", " : "",
+                                        wo.p[wo.gov].name, C.U, C.L);
+        else snprintf(t, sizeof t, "%spart length %.3g m", parts[0] ? ", " : "", C.L);
         scat(parts, t, sizeof parts);
     }
     double first = 0, cell = 0; int n = 0;
@@ -259,12 +270,11 @@ static float tab_wall(float x, float y, float w, bool wide)
         if (C.stl && A.cs) {
             float bw = ui_button_width(ICON_LAYERS, "Send to the STL mesher");
             if (ui_button(ui_id("calc-send-layers"), (Rectangle){ rx, ry + 4, bw, 34 }, ICON_LAYERS, "Send to the STL mesher", BTN_PRIMARY)) {
-                double f; int k;
-                if (stlmesh_set_wall_layers(A.cs, o.h1, &f, &k))
-                    ui_toast(TOAST_OK, "STL mesher: %d prism layer%s from %s. Generate the mesh again to use %s", k, k == 1 ? "" : "s", lenstr(f), k == 1 ? "it" : "them");
-                else ui_toast(TOAST_WARN, "A first layer of %s needs more than 60 layers on the mesher's surface cells: make its minimum size smaller first", lenstr(o.h1));
+                WallLayerPlan lp; char pt[300];
+                if (stlmesh_set_wall_layers(A.cs, o.h1, &lp)) { stlmesh_plan_text(&lp, pt, sizeof pt); ui_toast(TOAST_OK, "STL mesher: %s. Generate the mesh again to use them", pt); }
+                else ui_toast(TOAST_WARN, "A first layer of %s can't be grown on the mesher's surface cells, even 3 levels finer: make its base size smaller first", lenstr(o.h1));
             }
-            ui_tooltip((Rectangle){ rx, ry + 4, bw, 34 }, "Prism layers on the walls starting at this first cell height, as many as reach the mesher's surface cells");
+            ui_tooltip((Rectangle){ rx, ry + 4, bw, 34 }, "Prism layers on the walls starting at this first cell height, as many as snappyHexMesh can grow: the walls' surface cells are refined when the first layer would be too thin for them");
             ry += 48;
         }
     }

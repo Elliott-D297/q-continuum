@@ -726,9 +726,37 @@ static MonFile *mon_yplus(double *avg, double *max)
     return NULL;
 }
 
+/* the open case's walls' y+ as last written by its yPlus function object (the run going now, or the last) */
+bool chart_yplus_now(double *avg, double *max)
+{
+    *avg = *max = 0;
+    return mon_yplus(avg, max) != NULL && *avg > 0;
+}
+
+/* the walls' mean y+ has settled enough to act on: 20 writes or more, and within 20 % of where it was 10 writes back
+   (the first iterations' y+ is the starting field's, not the flow's) */
+bool chart_yplus_settled(void)
+{
+    double a, m;
+    MonFile *f = mon_yplus(&a, &m);
+    if (!f || f->n < 20) return false;
+    double now = 0, then = 0; int k = 0;
+    for (int c = 0; c < f->nCols; c++) {
+        if (!pl_ends_with(f->col[c], " average")) continue;
+        float x = f->v[c][f->n - 1], y = f->v[c][f->n - 11];
+        if (isnan(x) || isnan(y)) continue;
+        now += x; then += y; k++;
+    }
+    return k > 0 && now > 0 && fabs(now - then) <= 0.2 * now;
+}
+
 /* residuals, or (when the case writes function-object output) the monitors, on one switch */
 void chart_area(Rectangle r, Case *c, LogMon *pm)
 {
+    {   /* the walls' y+ off target on an STL mesh: stop, remesh and rerun; and the fix under way (page_yfix.c) */
+        float h = yfix_band(c, r);
+        r.y += h; r.height -= h;
+    }
     if (A.mons.n == 0) {
         run_chart(r, pm);
         /* nothing to plot and nothing running: the next action is to run it */

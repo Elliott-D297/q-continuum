@@ -444,6 +444,7 @@ static bool prepare(Case *c)
 
 static void generate(Case *c);
 static bool g_layersOnly;
+static double cells_estimate(void);
 static void generate_after_clean(void) { if (A.cs) generate(A.cs); }
 /* Redo the layers only (E3): the kept mesh before the layers, the second stage again with the layer settings now. The flag
    is taken (and cleared) as generate() starts, so a cancelled clean can't leave the next Generate layers-only */
@@ -459,9 +460,10 @@ static double free_mb(void)
     if (GetTime() - at > 2) { v = mem_available_mb(); at = GetTime(); }
     return v;
 }
+static int mesh_procs(void);
 static bool mesh_too_big(double cells, double *needMB)
 {
-    double need = calc_mesh_mb(cells), avail = free_mb();
+    double need = calc_mesh_mb_np(cells, STLP.m.mesher == MESHER_SNAPPY ? mesh_procs() : 1), avail = free_mb();
     if (needMB) *needMB = need;
     return avail > 0 && need > 0.9 * avail && gen_armed_for != cells;
 }
@@ -481,16 +483,23 @@ static int mesh_procs(void)
 }
 
 /* one snappyHexMesh run on dictionary dict, serial or decomposed; the layered points moved from 0/polyMesh to constant/ */
-static void snappy_run(Str *o, const char *dict, const char *extra, int np)
+/* decompose: split constant/polyMesh first; else the processor* left by the stage before are used. reconstruct: merge
+   them after. The prism-layer stage must run on the snap stage's processor* as they are: they hold cellLevel and
+   pointLevel, which reconstructParMesh and decomposePar both drop. Without them snappy takes every cell for level 0,
+   and its relative layer sizes come out 4 or 16 times too thick for the real cells and collapse (2026-12-14: the user's
+   parts got 0.2 of 17 layers and 0 of 25; the same dictionaries on the kept processor meshes grew 13 of 17). */
+static void snappy_run(Str *o, const char *dict, const char *extra, int np, bool decompose, bool reconstruct)
 {
     if (np > 1) {
-        str_catf(o, "decomposePar -force -no-fields -decomposeParDict system/decomposeParDict.qc-mesh > log.decomposePar.mesh 2>&1 "
-                    "|| { echo 'Q-Continuum: decomposePar failed (log.decomposePar.mesh)'; exit 1; }\n"
-                    "OVS=; mpirun --version 2>&1 | grep -q 'Open MPI' && OVS=--oversubscribe\n"
+        if (decompose)
+            str_cat(o, "decomposePar -force -no-fields -decomposeParDict system/decomposeParDict.qc-mesh > log.decomposePar.mesh 2>&1 "
+                       "|| { echo 'Q-Continuum: decomposePar failed (log.decomposePar.mesh)'; exit 1; }\n");
+        str_catf(o, "OVS=; mpirun --version 2>&1 | grep -q 'Open MPI' && OVS=--oversubscribe\n"
                     "mpirun $OVS %s-np %d snappyHexMesh -parallel -overwrite -decomposeParDict system/decomposeParDict.qc-mesh -dict %s %s || exit 1\n"
-                    "for d in processor*; do if [ -f $d/0/polyMesh/points ]; then mv -f $d/0/polyMesh/points $d/constant/polyMesh/points && rm -rf $d/0/polyMesh; fi; done\n"
-                    "reconstructParMesh -constant || exit 1\n"          /* (it takes no -decomposeParDict: it reads processor*) */
-                    "rm -rf processor*\n", getuid() == 0 ? "--allow-run-as-root " : "", np, dict, extra);
+                    "for d in processor*; do if [ -f $d/0/polyMesh/points ]; then mv -f $d/0/polyMesh/points $d/constant/polyMesh/points && rm -rf $d/0/polyMesh; fi; done\n",
+                 getuid() == 0 ? "--allow-run-as-root " : "", np, dict, extra);
+        if (reconstruct)                                     /* (it takes no -decomposeParDict: it reads processor*) */
+            str_cat(o, "reconstructParMesh -constant || exit 1\nrm -rf processor*\n");
     } else
         str_catf(o, "snappyHexMesh -overwrite -dict %s %s || exit 1\n", dict, extra);
     str_cat(o, "if [ -f 0/polyMesh/points ]; then mv -f 0/polyMesh/points constant/polyMesh/points && rm -rf 0/polyMesh && "
@@ -520,15 +529,22 @@ static void snappy_jobs(Case *c, MeshOverrides *ov, bool layersOnly)
         if (split) {
             str_cat(&o, "cp system/snappyHexMeshDict system/snappyHexMeshDict.qc-snap && "
                         "foamDictionary system/snappyHexMeshDict.qc-snap -entry addLayers -set false > /dev/null || exit 1\n");
-            snappy_run(&o, "system/snappyHexMeshDict.qc-snap", extra, np);
-            str_cat(&o, "rm -rf " SNAP_KEEP " && mkdir -p " SNAP_KEEP " && cp -r constant/polyMesh " SNAP_KEEP "/ && "
-                        "cp system/snappyHexMeshDict system/blockMeshDict " SNAP_KEEP "/ && "
-                        "echo 'Q-Continuum: the mesh before the layers kept in " SNAP_KEEP " (Redo the layers only starts from it)'\n");
-        } else snappy_run(&o, "system/snappyHexMeshDict", extra, np);
+            snappy_run(&o, "system/snappyHexMeshDict.qc-snap", extra, np, true, np == 1);   /* parallel: left split for the layers */
+            str_cat(&o, "rm -rf " SNAP_KEEP " && mkdir -p " SNAP_KEEP " && cp system/snappyHexMeshDict system/blockMeshDict " SNAP_KEEP "/ || exit 1\n");
+            if (np > 1)                                    /* kept split, with the refinement levels the layers need */
+                str_catf(&o, "for d in processor*; do mkdir -p " SNAP_KEEP "/$d && cp -r $d/constant/polyMesh " SNAP_KEEP "/$d/ || exit 1; done\n"
+                             "echo %d > " SNAP_KEEP "/processes\n", np);
+            else str_cat(&o, "cp -r constant/polyMesh " SNAP_KEEP "/ || exit 1\n");
+            str_cat(&o, "echo 'Q-Continuum: the mesh before the layers kept in " SNAP_KEEP " (Redo the layers only starts from it)'\n");
+        } else snappy_run(&o, "system/snappyHexMeshDict", extra, np, true, true);
         char title[96]; snprintf(title, sizeof title, "snappyHexMesh%s%s", split ? ": castellate and snap" : "", np_s);
         job_add(A.cj, "snappyHexMesh", title, o.s, "log.snappyHexMesh", false);
         str_free(&o);
-    } else
+    } else if (np > 1)
+        job_add(A.cj, "restore", "The mesh before the layers", "rm -rf constant/polyMesh 0/polyMesh processor* && "
+                "for d in " SNAP_KEEP "/processor*; do n=$(basename $d); mkdir -p $n/constant && cp -r $d/polyMesh $n/constant/ || exit 1; done && "
+                "echo 'Q-Continuum: the mesh before the layers, split for the layers, from " SNAP_KEEP "'", "log.meshClear", false);
+    else
         job_add(A.cj, "restore", "The mesh before the layers", "rm -rf constant/polyMesh 0/polyMesh && cp -r " SNAP_KEEP "/polyMesh constant/ && "
                 "echo 'Q-Continuum: the mesh before the layers, from " SNAP_KEEP "'", "log.meshClear", false);
     if (split) {
@@ -537,11 +553,27 @@ static void snappy_jobs(Case *c, MeshOverrides *ov, bool layersOnly)
                     "foamDictionary system/snappyHexMeshDict.qc-layers -entry castellatedMesh -set false > /dev/null && "
                     "foamDictionary system/snappyHexMeshDict.qc-layers -entry snap -set false > /dev/null && "
                     "foamDictionary system/snappyHexMeshDict.qc-layers -entry addLayers -set true > /dev/null || exit 1\n");
-        snappy_run(&o, "system/snappyHexMeshDict.qc-layers", extra, np);
+        snappy_run(&o, "system/snappyHexMeshDict.qc-layers", extra, np, false, true);   /* on the snap stage's processor* */
         char title[96]; snprintf(title, sizeof title, "snappyHexMesh: prism layers%s", np_s);
         job_add(A.cj, "snappyLayers", title, o.s, "log.snappyLayers", false);
         str_free(&o);
     }
+}
+
+/* the mesh before the layers is kept: whole (serial) or split (processes > 1); how many processes it is split for (1 whole) */
+static int snapped_kept_procs(Case *c)
+{
+    char p[PL_PATH]; pl_join(p, sizeof p, c->s.path, SNAP_KEEP "/processes");
+    char *t = pl_read_file(p, NULL);
+    int n = t ? atoi(t) : 1;
+    free(t);
+    return n > 1 ? n : 1;
+}
+static bool snapped_kept(Case *c)
+{
+    char p[PL_PATH];
+    pl_join(p, sizeof p, c->s.path, snapped_kept_procs(c) > 1 ? SNAP_KEEP "/processor0/polyMesh/owner" : SNAP_KEEP "/polyMesh/owner");
+    return pl_is_file(p);
 }
 
 /* the kept mesh still fits: made from the same surface, background and refinement as the dictionaries now written
@@ -549,8 +581,20 @@ static void snappy_jobs(Case *c, MeshOverrides *ov, bool layersOnly)
 static bool snapped_fits(Case *c, char *why, int cap)
 {
     char a[PL_PATH], b[PL_PATH];
-    pl_join(a, sizeof a, c->s.path, SNAP_KEEP "/polyMesh/owner");
-    if (!pl_is_file(a)) { snprintf(why, (size_t)cap, "Generate the mesh once with prism layers on first: its mesh before the layers is kept for this"); return false; }
+    if (!snapped_kept(c)) { snprintf(why, (size_t)cap, "Generate the mesh once with prism layers on first: its mesh before the layers is kept for this"); return false; }
+    int np = mesh_procs(), kept = snapped_kept_procs(c);
+    if (np > 1 && kept != np) {
+        if (kept > 1) snprintf(why, (size_t)cap, "The kept mesh is split for %d processes: set Mesh processes to %d, or Generate the whole mesh", kept, kept);
+        else snprintf(why, (size_t)cap, "The kept mesh was made in one piece: on %d processes Generate the whole mesh (or set Mesh processes to 1)", np);
+        return false;
+    }
+    if (np == 1 && kept > 1) { snprintf(why, (size_t)cap, "The kept mesh is split for %d processes: set Mesh processes to %d, or Generate the whole mesh", kept, kept); return false; }
+    pl_join(a, sizeof a, c->s.path, SNAP_KEEP "/polyMesh/cellLevel");
+    if (np == 1 && !pl_is_file(a)) {
+        snprintf(why, (size_t)cap, "The kept mesh lost its refinement levels (made on several processes by an older Q-Continuum), so its layers would collapse: "
+                 "Generate the whole mesh once");
+        return false;
+    }
     pl_join(a, sizeof a, c->s.path, SNAP_KEEP "/blockMeshDict"); pl_join(b, sizeof b, c->s.path, "system/blockMeshDict");
     char *x = pl_read_file(a, NULL), *y = pl_read_file(b, NULL);
     bool same = x && y && !strcmp(x, y);
@@ -581,7 +625,7 @@ static void generate(Case *c)
     }
     if (salome_mesher() && !A.env.salome[0]) { ui_toast(TOAST_ERR, "SALOME is not installed: see the note under Mesher"); return; }
     double need;
-    if (STLP.loaded && mesh_too_big(mesher_estimate_cells(&STLP.m, &STLP.stl), &need)) {
+    if (STLP.loaded && mesh_too_big(cells_estimate(), &need)) {
         ui_toast(TOAST_ERR, "Meshing this needs about %.1f GB and only %.1f GB is free: Mesh > Generate says more, and has Generate anyway",
                  need / 1024, free_mb() / 1024);
         return;
@@ -591,6 +635,8 @@ static void generate(Case *c)
         char why[200];
         if (!snapped_fits(c, why, sizeof why)) { ui_toast(TOAST_WARN, "%s", why); return; }
     }
+    /* what this mesh is estimated at: once made, the logs say what snappy made, and later estimates learn from it */
+    if (STLP.loaded && STLP.m.mesher == MESHER_SNAPPY && !STLP.m.twoD) mesher_record_estimate(c->s.path, &STLP.m, &STLP.stl, lo);
     MeshOverrides ov; mo_init(&ov); mo_load(c->s.path, &ov);   /* the Advanced panel's command-line options */
     job_reset(A.cj, "Mesh");
     job_add(A.cj, "clear", "Clear the old mesh", "rm -rf constant/polyMesh 0/polyMesh processor*; echo cleared", "log.meshClear", false);
@@ -1113,6 +1159,31 @@ static void set_type(int i, int ty)
     if (STLP.stl.reg[i].type == ty) return;
     STLP.stl.reg[i].type = ty;
     sm_save_cfg();
+}
+
+/* the regions' perimeters, worked out again only when the surface or its regions change */
+static const double *region_perims(const Stl *s)
+{
+    static double per[STL_MAX_REGIONS];
+    static uint64_t key;
+    uint64_t k = 1469598103934665603ULL ^ (uint64_t)(uintptr_t)s->tri ^ ((uint64_t)s->nTri << 20) ^ (uint64_t)s->nRegions;
+    for (int r = 0; r < s->nRegions; r++) {
+        k = (k ^ (uint64_t)s->reg[r].nTri) * 1099511628211ULL;
+        for (const char *q = s->reg[r].name; *q; q++) k = (k ^ (unsigned char)*q) * 1099511628211ULL;
+    }
+    if (k != key) { stl_region_perimeters(s, per); key = k; }
+    return per;
+}
+
+double stlmesh_region_perim(Case *c, const char *name, double *area)
+{
+    if (area) *area = 0;
+    sync_case(c);
+    if (!STLP.loaded) return 0;
+    const double *per = region_perims(&STLP.stl);
+    for (int r = 0; r < STLP.stl.nRegions; r++)
+        if (!strcmp(STLP.stl.reg[r].name, name)) { if (area) *area = STLP.stl.reg[r].area; return per[r]; }
+    return 0;
 }
 
 int stlmesh_patches(Case *c, SimPatch *out, int max, double *size, bool *external)
@@ -1829,7 +1900,7 @@ static float sizes_section(float x, float y, float w)
         y += 44;
         /* what that means, in numbers anyone can picture */
         double Lp = 0; for (int k = 0; k < 3; k++) Lp = fmax(Lp, STLP.stl.bmax[k] - STLP.stl.bmin[k]);
-        double hs = mesher_surface_cell(m), n = mesher_estimate_cells(m, &STLP.stl);
+        double hs = mesher_surface_cell(m), n = cells_estimate();
         char t[400], cl[64]; fmt_cells(cl, sizeof cl, n);
         pl_fmt_ui(t, sizeof t, "About %.0f cells along the part's length at its [[surface-size|surface]], %s in all. Finer is more accurate and slower to run, until "
                   "the answer [[mesh-independence|stops changing]].",
@@ -2111,7 +2182,19 @@ static float mesh_step(float x, float y, float w)
     return y - y0;
 }
 
-static double cells_estimate(void) { return mesher_estimate_cells(&STLP.m, &STLP.stl); }
+/* this case's last snappy mesh against the estimate it was made from (stlmesh.h MeshCalib), read every 2 s */
+static const MeshCalib *mesh_calib(void)
+{
+    static MeshCalib k; static double at = -10; static char path[PL_PATH];
+    if (!A.cs) { memset(&k, 0, sizeof k); return &k; }
+    if (GetTime() - at > 2 || strcmp(path, A.cs->s.path)) {
+        mesher_calib_load(A.cs->s.path, &STLP.m, &k);
+        at = GetTime(); pl_strlcpy(path, A.cs->s.path, sizeof path);
+    }
+    return &k;
+}
+static double cells_estimate_parts(double *core, double *layers) { return mesher_estimate_calibrated(&STLP.m, &STLP.stl, mesh_calib(), core, layers); }
+static double cells_estimate(void) { return cells_estimate_parts(NULL, NULL); }
 
 double stlmesh_cells_estimate(Case *c)
 {
@@ -2178,23 +2261,54 @@ static float layers_missing_notice(Case *c, float x, float y, float w)
     return ch + 14;
 }
 
+/* "1.6 M", "66 k", "820" */
+static void cells_short(char *out, size_t cap, double n)
+{
+    if (n >= 1e6) pl_fmt_ui(out, cap, "%.3g M", n / 1e6);
+    else if (n >= 1e3) pl_fmt_ui(out, cap, "%.3g k", n / 1e3);
+    else pl_fmt_ui(out, cap, "%.0f", n);
+}
+
 /* ---------------------------------------------------------------------------- 5 Generate */
 static float generate_step(Case *c, float x, float y, float w)
 {
     float y0 = y;
     bool running = A.cj->active;
-    double n = cells_estimate();
+    double nc, nl, n = cells_estimate_parts(&nc, &nl);
+    const MeshCalib *k = mesh_calib();
     char est[160], e2[96]; fmt_cells(e2, sizeof e2, n);
     e2[0] = 'A';
-    pl_fmt_ui(est, sizeof est, "%s (a rough estimate)", e2);
+    pl_fmt_ui(est, sizeof est, "%s%s", e2, k->have ? "" : " (a rough estimate)");
     ui_text(F_SEMI, 16, est, x, y, n > 2e7 ? TH.warn : TH.text);
-    if (n > 2e7) ui_text(F_REG, 13, "That is a lot for one machine: Coarse, or a larger base size, brings it down (Mesh settings).", x, y + 24, TH.text3);
-    y += n > 2e7 ? 50 : 34;
+    y += 26;
+    {   /* where they are: before the layers and in them; learnt from this case's last mesh once there is one */
+        char t[500], a[32], b[32], c2[32];
+        cells_short(a, sizeof a, nc); cells_short(b, sizeof b, nl);
+        bool lay = nl > 0;
+        if (k->have) {
+            cells_short(c2, sizeof c2, k->core);
+            if (lay && k->layerShare > 0)
+                pl_fmt_ui(t, sizeof t, "%s before the prism layers and %s in them, learnt from this case's last mesh: snappyHexMesh made %s before the layers "
+                          "(%.2g times the estimate) and grew %.0f %% of the layer cells asked for.", a, b, c2, k->kCore, 100 * fmin(1, k->layerShare));
+            else if (lay)
+                pl_fmt_ui(t, sizeof t, "%s before the prism layers (learnt from this case's last mesh: %s, %.2g times the estimate) and %s if all %d layers grow.",
+                          a, c2, k->kCore, b, STLP.m.layers);
+            else pl_fmt_ui(t, sizeof t, "Learnt from this case's last mesh: snappyHexMesh made %s (%.2g times the estimate).", c2, k->kCore);
+        } else if (lay)
+            pl_fmt_ui(t, sizeof t, "%s before the prism layers and %s if all %d layers grow on every wall. Once this part is meshed, the estimate learns "
+                      "from what snappyHexMesh made.", a, b, STLP.m.layers);
+        else pl_fmt_ui(t, sizeof t, "Once this part is meshed, the estimate learns from what %s made.", STLP.m.mesher == MESHER_SNAPPY ? "snappyHexMesh" : "the mesher");
+        if (STLP.m.mesher != MESHER_SNAPPY || STLP.m.twoD) { if (!lay) t[0] = 0; else pl_fmt_ui(t, sizeof t, "%s before the prism layers and %s in them.", a, b); }
+        if (t[0]) y += ui_text_wrap(F_REG, 13, t, (Rectangle){ x, y, w, 80 }, 19, TH.text3, true) + 6;
+    }
+    if (n > 2e7) { ui_text(F_REG, 13, "That is a lot for one machine: Coarse, or a larger base size, brings it down (Mesh settings).", x, y, TH.text3); y += 24; }
+    y += 8;
     /* memory and time before meshing (plan step 2, gap L10): a mesh that can't fit is held back until the user insists */
     double avail = free_mb();
     CalcCostIn ci = { .cells = n, .solver = CS_STEADY, .steps = 1000, .procs = run_procs_for_check(), .memAvailMB = avail, .nCpu = A.env.nCpu };
     CalcCostOut co; calc_cost(&ci, &co, NULL);
-    bool tooBig = mesh_too_big(n, NULL);
+    double meshNeed; bool tooBig = mesh_too_big(n, &meshNeed);
+    co.meshMB = meshNeed;                                   /* on the mesh processes */
     {
         char t[300], tm[48];
         if (co.hours < 1) pl_fmt_ui(tm, sizeof tm, "%.0f min", fmax(1, co.hours * 60)); else pl_fmt_ui(tm, sizeof tm, "%.1f h", co.hours);
@@ -2236,8 +2350,7 @@ static float generate_step(Case *c, float x, float y, float w)
         ui_toast(TOAST_OK, salome_mesher() ? "Wrote salome/stl_mesh.py, mesher/mesher.ini and the STL" : "Wrote the snappyHexMesh, blockMesh and feature dictionaries");
     bx += bw + 10;
     if (!salome_mesher() && STLP.m.mesher == MESHER_SNAPPY && layers_split()) {   /* E3: layer tuning without a remesh */
-        char lp[PL_PATH]; pl_join(lp, sizeof lp, c->s.path, SNAP_KEEP "/polyMesh/owner");
-        bool have = pl_is_file(lp);
+        bool have = snapped_kept(c);
         ui_disable(running || !have);
         bw = ui_button_width(ICON_LAYERS, "Redo the layers only");
         if (ui_button(ui_id("stl-relayer"), (Rectangle){ bx, y, bw, 42 }, ICON_LAYERS, "Redo the layers only", BTN_SECONDARY)) redo_layers(c);
@@ -2503,20 +2616,79 @@ bool stlmesh_wall_layers(Case *c, double *first, int *n, double *cell)
     return true;
 }
 
-bool stlmesh_set_wall_layers(Case *c, double y1, double *first, int *n)
+/* prism layers from a first cell y1 that snappyHexMesh can grow. Measured on the test box (2026-12-14, 10 mm surface
+   cells, the layers on their own on the castellated and snapped mesh): it grew every layer while the first was at least
+   0.022 of the surface cell under it (11 layers growing by 1.3; 8 by 1.2 in a stack 1.5 cells thick), part of them at
+   0.017 and almost none at 0.010, the thin cells failing its quality checks. The old plan (as many layers as reach half
+   the cell at 1.2) asked for 22 layers 3 cells thick from a first cell 0.011 of the cell: they collapsed and the y+ got
+   worse. So: the first layer no thinner than LAYER_FIRST_MIN of its cell, the walls' surface cells refined a level
+   (half the size) at a time until it is, and the stack no thicker than LAYER_STACK_MAX cells, the outer layer at
+   least 0.3 of its cell (the dictionary's floor, LAYER_OUTER_MIN). */
+#define LAYER_FIRST_MIN 0.025
+#define LAYER_STACK_MAX 1.5
+static bool plan_wall_layers(Case *c, double y1, MeshCfg *out, int *refined)
 {
     sync_case(c);
     if (!STLP.loaded || !(y1 > 0)) return false;
-    double h = mesher_layer_cell(&STLP.m), r = STLP.m.stretch > 1.0001 ? STLP.m.stretch : 1.2, total;
-    int k = sim_layer_count(y1, 0.5 * h, r, &total);
-    if (k >= 60) return false;
-    MeshCfg m = STLP.m;
-    m.prism = true; m.layers = k; m.stretch = r; m.prismPct = 100 * total / m.base;
-    if (first) *first = first_layer(&m);
-    if (n) *n = k;
+    const MeshCfg *m0 = &STLP.m;
+    for (int d = 0; d <= 3; d++) {
+        MeshCfg t = *m0;
+        t.targetPct = m0->targetPct / pow(2, d);
+        t.minPct = m0->minPct / pow(2, d);
+        double h = mesher_layer_cell(&t);
+        if (!(h > 0) || y1 > LAYER_STACK_MAX * h) return false;   /* thicker than the cells: no layers wanted */
+        if (y1 < LAYER_FIRST_MIN * h) continue;
+        static const double R[] = { 1.2, 1.25, 1.3 };
+        for (int ri = 0; ri < 3; ri++) {
+            double r = R[ri];
+            int k = y1 >= LAYER_OUTER_MIN * h ? 1 : 1 + (int)ceil(log(LAYER_OUTER_MIN * h / y1) / log(r) - 1e-9);
+            double T = y1 * (pow(r, k) - 1) / (r - 1);
+            if (k > 30 || T > LAYER_STACK_MAX * h) continue;
+            t.prism = true; t.layers = k; t.stretch = r; t.prismPct = 100 * T / t.base;
+            *out = t;
+            if (refined) *refined = d;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool stlmesh_plan_wall_layers(Case *c, double y1, WallLayerPlan *p)
+{
+    MeshCfg m;
+    memset(p, 0, sizeof *p);
+    if (!plan_wall_layers(c, y1, &m, &p->refined)) return false;
+    p->first = first_layer(&m);
+    p->layers = m.layers;
+    p->stretch = m.stretch;
+    p->cell = mesher_layer_cell(&m);
+    p->cells = mesher_estimate_calibrated(&m, &STLP.stl, mesh_calib(), NULL, NULL);
+    p->cellsNow = cells_estimate();
+    return true;
+}
+
+bool stlmesh_set_wall_layers(Case *c, double y1, WallLayerPlan *p)
+{
+    MeshCfg m;
+    WallLayerPlan q;
+    if (!p) p = &q;
+    if (!stlmesh_plan_wall_layers(c, y1, p) || !plan_wall_layers(c, y1, &m, NULL)) return false;
     STLP.m = m;
     sm_save_cfg();
     return true;
+}
+
+void stlmesh_plan_text(const WallLayerPlan *p, char *out, size_t cap)
+{
+    char f[32], h[32];
+    if (p->first < 1e-3) pl_fmt_ui(f, sizeof f, "%.3g µm", p->first * 1e6); else pl_fmt_ui(f, sizeof f, "%.3g mm", p->first * 1e3);
+    if (p->cell < 1e-3) pl_fmt_ui(h, sizeof h, "%.3g µm", p->cell * 1e6); else pl_fmt_ui(h, sizeof h, "%.3g mm", p->cell * 1e3);
+    char a[32], b[32];
+    cells_short(a, sizeof a, p->cells); cells_short(b, sizeof b, p->cellsNow);
+    if (p->refined)
+        pl_fmt_ui(out, cap, "%d prism layer%s from %s, growing by %.3g, on surface cells refined %d level%s to %s (about %s cells, from %s)",
+                  p->layers, p->layers == 1 ? "" : "s", f, p->stretch, p->refined, p->refined == 1 ? "" : "s", h, a, b);
+    else pl_fmt_ui(out, cap, "%d prism layer%s from %s, growing by %.3g", p->layers, p->layers == 1 ? "" : "s", f, p->stretch);
 }
 
 bool stlmesh_gravity(Case *c, double g[3])

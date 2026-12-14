@@ -40,19 +40,37 @@ assert log log.checkMesh Mesh OK.
 assert log system/snappyHexMeshDict nLayerIter 30
 assert text Kept 1 hand edit
 screenshot $OUT/2_relayered.png
-# two processes (E4)
+# two processes (E4) (after a pause: the panel settles once the job ends; a click too soon missed the field)
+wait 10
 click stl-nprocs
 key A ctrl
 enter 2
 wait 3
+assert log mesher/mesher.ini mesh_processes = 2
 click stl-gen
 wait-until job running timeout 20
 wait-until job finished timeout 900
-assert log log.snappyHexMesh reconstructParMesh
+# 2026-12-14: the layers run on the snap stage's processor meshes, which keep cellLevel (reconstructParMesh and
+# decomposePar drop it, and then every cell was level 0 and the layers collapsed); one reconstruct at the end
+assert log log.snappyLayers reconstructParMesh
 assert log log.checkMesh Mesh OK.
 assert file system/decomposeParDict.qc-mesh
+assert file mesher/snapped/processor1/polyMesh/cellLevel
+assert log mesher/snapped/processes 2
+shell rm -f levels.ok; grep -A4 'Cells per refinement level' log.snappyLayers | grep -qE '^ +[1-9][[:space:]]+[0-9]+' && touch levels.ok
+assert file levels.ok
 assert not file processor0
 screenshot $OUT/3_parallel.png
+# the layers redone on 2 processes start from the kept split mesh (after the panel settles, as above)
+wait 10
+click stl-relayer
+wait-until job running timeout 20
+wait-until job finished timeout 900
+assert log log.meshClear split for the layers
+assert log log.checkMesh Mesh OK.
+shell rm -f levels.ok; grep -A4 'Cells per refinement level' log.snappyLayers | grep -qE '^ +[1-9][[:space:]]+[0-9]+' && touch levels.ok
+assert file levels.ok
+assert not file processor0
 # the point in the fluid (E8): worked out, then picked by a click on the part, checked and saved
 wait 10
 click stl-step#1

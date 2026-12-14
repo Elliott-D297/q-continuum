@@ -77,7 +77,7 @@ enter 1
 wait 5
 click calc-send-layers
 wait 5
-assert text prism layers from 69.24 µm
+assert text prism layers from 69.2 µm
 # grading: example 3a, then 3c
 click calc-tabs#1
 wait 5

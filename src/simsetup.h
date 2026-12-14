@@ -65,6 +65,7 @@ typedef struct {
     char   meshType[24];        /* the mesh patch's type: wall, patch, symmetry, empty, cyclic ... */
     bool   fromStl;             /* a boundary of the STL: its role is the STL mesher's type   */
     double area;                /* m², when known (the STL's), for the mean speed of a flow rate */
+    double perim;               /* m, its edge's length when known (the STL's): hydraulic diameter 4 A / P */
     int    inlet;               /* IN_*                                                       */
     double speed;               /* m/s, into the domain, normal to the boundary               */
     double vec[3];              /* m/s                                                        */
@@ -267,6 +268,7 @@ void sim_set_boundaries(SimSetup *s, const SimPatch *p, int n);
 SimBoundary *sim_find(SimSetup *s, const char *name);
 void sim_rename(SimSetup *s, const char *from, const char *to);
 
+double sim_inlet_speed(const SimSetup *s, const SimBoundary *b);   /* an inlet's mean speed, m/s (0 unknown) */
 double sim_ref_speed(const SimSetup *s);           /* the inflow speed, for the turbulence and the time step */
 void   sim_turbulence(const SimSetup *s, double U, double I, double L, double *k, double *omega, double *eps, double *nuTilda);
 /* the fields of 0/: U, p (with energy p_rgh, p, T), the turbulence's, nut (and alphat with energy) */
@@ -304,6 +306,10 @@ double sim_yplus_target(const SimSetup *s);        /* the y+ the treatment wants
    the first cell's height (twice its centre's distance) for y+, and the layer's thickness 0.37 L Re^-1/5 (laminar below
    Re 5e5: 4.91 L Re^-1/2). Returns the Reynolds number (0: no speed, length or viscosity) */
 double sim_wall_spacing(const SimSetup *s, double U, double L, double yplus, double *firstH, double *delta, double *utau);
+/* the first cell from the case itself (wallyplus.h): internal, each inlet's speed through its own opening (area and edge
+   length from the STL) and the outlets' share of its flow; external, a plate of length L at the free stream */
+struct WpOut;
+bool   sim_wall_design(const SimSetup *s, bool internal, double L, struct WpOut *o);
 double sim_yplus_of(const SimSetup *s, double U, double L, double firstH);   /* the inverse: the y+ a first cell gives  */
 /* prism layers from the first height y1 growing by r until the last is about `outer` thick: their count (1 to 60) and
    total thickness */

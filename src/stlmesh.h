@@ -185,7 +185,25 @@ int  mesher_mesh_current(const char *casePath, const MeshCfg *m);
 void mesher_signature(const MeshCfg *m, Str *out);   /* what mesher/mesh.sig holds for m */
 void mesher_apply_names(const MeshCfg *m, Stl *s); /* the edited names and types onto the regions */
 void mesher_take_names(MeshCfg *m, const Stl *s);
+bool   stl_region_perimeters(const Stl *s, double *per);   /* each region's border length, m (nRegions values) */
 double mesher_estimate_cells(const MeshCfg *m, const Stl *s);
+/* the estimate in two parts: the cells before the prism layers, and the layers' own if they all grow */
+void   mesher_estimate_parts(const MeshCfg *m, const Stl *s, double *core, double *layers);
+/* the estimate learnt from the case's last snappyHexMesh mesh (2026-12-14, the user: "the cell count calculator is wildly
+   wrong, and it limits what I can do"). Generate records the estimate it was made from (mesher/estimate.txt); the logs
+   then say what snappy made (log.snappyHexMesh "Snapped mesh", log.snappyLayers "Layer mesh"), and their ratios scale
+   the estimate for later settings of the same STL. A part's shape (its curvature, its narrow gaps, where layers can't
+   grow) is what the general estimate misses, and it stays the same from one mesh to the next. */
+typedef struct {
+    bool   have;                 /* a mesh of this STL made from a recorded estimate                    */
+    double kCore, kLayers;       /* what was made over what was estimated: before the layers, the layers */
+    double core, layers;         /* what was made: cells before the layers, cells the layers added     */
+    double layerShare;           /* the layer cells made over the layer cells asked for (0..1+)        */
+} MeshCalib;
+void   mesher_record_estimate(const char *casePath, const MeshCfg *m, const Stl *s, bool layersOnly);   /* at Generate / Redo the layers */
+bool   mesher_calib_load(const char *casePath, const MeshCfg *m, MeshCalib *k);
+/* the estimate for m, scaled by k when it has one; parts optional */
+double mesher_estimate_calibrated(const MeshCfg *m, const Stl *s, const MeshCalib *k, double *core, double *layers);
 void mesher_domain(const MeshCfg *m, const Stl *s, double lo[3], double hi[3]);   /* the meshed box */
 extern const char *const DIR_NAME[DIR__N];         /* "+X" ... */
 int    mesher_up(const MeshCfg *m);                /* the up direction, made square to the flow when it isn't */

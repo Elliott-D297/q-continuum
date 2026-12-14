@@ -2,6 +2,7 @@
      test_stlmesh init <stl> <case> [scale]   mesher/mesher.ini with the defaults for that STL, as choosing it does
      test_stlmesh prep <case>                 the mesh dictionaries from mesher/mesher.ini, as Generate does; for a 2-D
                                               mesh it writes the extrudeMesh step's shell lines to <case>/mesher/2d.sh
+     test_stlmesh calib <scratch>            the estimate learnt from the case's last snappy mesh (its logs)
      test_stlmesh estimate <case>...        the cell estimate for each case's mesher.ini (no files written)
      test_stlmesh regions <scratch>          long pipes split into regions: the small end caps stay their own regions (an
                                               inlet on a long pipe is a tiny share of the area; user's exhaust manifold 2026-11-20)
@@ -14,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "stlmesh.h"
 #include "meshexamples.h"
 
@@ -123,8 +125,87 @@ static int regions(const char *dir)
     return 0;
 }
 
+/* the estimate learns from the last snappy mesh (2026-12-14): recorded at Generate, read back with snappy's logs */
+static void write_log(const char *path, const char *body) { FILE *f = fopen(path, "w"); if (f) { fputs(body, f); fclose(f); } }
+static int calib(const char *dir)
+{
+    char p[1024], cs[1024];
+    pl_mkdirs(dir);
+    snprintf(p, sizeof p, "%s/duct.stl", dir);
+    write_pipe(p, 20, 300, 4, true);
+    Stl s;
+    FAILIF(!stl_load(p, &s), "%s", s.err);
+    stl_set_scale(&s, 0.001); stl_split(&s, 30);
+    MeshCfg m; memset(&m, 0, sizeof m);
+    pl_strlcpy(m.stl, p, sizeof m.stl);
+    mesher_defaults(&m, &s);
+    m.mesher = MESHER_SNAPPY; m.prism = true; m.layers = 5;
+    snprintf(cs, sizeof cs, "%s/case", dir);
+    char rm[1100]; snprintf(rm, sizeof rm, "%s/mesher/estimate.txt", cs); remove(rm);    /* a run before's */
+    snprintf(rm, sizeof rm, "%s/log.snappyHexMesh", cs); remove(rm);
+    snprintf(rm, sizeof rm, "%s/log.snappyLayers", cs); remove(rm);
+    stl_split_part(&s, m.splitAngle, cs);
+    {   /* the y+ helper's hydraulic diameter: a square duct's end is 4 sides of R sqrt 2 (corners at R = 20 mm), 4 A / P its side */
+        double per[STL_MAX_REGIONS];
+        FAILIF(!stl_region_perimeters(&s, per), "no perimeters");
+        int caps = 0;
+        for (int r = 0; r < s.nRegions; r++) {
+            if (fabs(s.reg[r].n[2]) < 0.99) continue;
+            caps++;
+            double side = 0.020 * sqrt(2);
+            printf("cap %s: area %.4g m2, perimeter %.4g m, Dh %.4g m\n", s.reg[r].name, s.reg[r].area, per[r], 4 * s.reg[r].area / per[r]);
+            FAILIF(fabs(per[r] - 4 * side) > 1e-4, "cap perimeter %g, not %g", per[r], 4 * side);
+            FAILIF(fabs(4 * s.reg[r].area / per[r] - side) > 1e-4, "cap Dh %g, not %g", 4 * s.reg[r].area / per[r], side);
+        }
+        FAILIF(caps != 2, "%d caps", caps);
+    }
+    double c0, l0; mesher_estimate_parts(&m, &s, &c0, &l0);
+    FAILIF(!(c0 > 0 && l0 > 0), "parts %g %g", c0, l0);
+    FAILIF(fabs(c0 + l0 - mesher_estimate_cells(&m, &s)) > 1, "parts don't add up");
+    MeshCalib k;
+    FAILIF(mesher_calib_load(cs, &m, &k), "a calibration with nothing recorded");
+    char d[1100]; snprintf(d, sizeof d, "%s/mesher", cs); pl_mkdirs(d);
+    mesher_record_estimate(cs, &m, &s, false);
+    char ls[1100], ll[1100], b[600];
+    snprintf(ls, sizeof ls, "%s/log.snappyHexMesh", cs); snprintf(ll, sizeof ll, "%s/log.snappyLayers", cs);
+    FAILIF(mesher_calib_load(cs, &m, &k), "a calibration before any mesh");
+    /* snappy made twice the core estimated, and a quarter of the layer cells (as the logs print them) */
+    double snapped = 2 * c0, layered = snapped + 0.25 * l0;
+    snprintf(b, sizeof b, "Refined mesh : cells:%.0f  faces:1  points:1\nSnapped mesh : cells:%.0f  faces:1  points:1\n", c0, snapped);
+    write_log(ls, b);
+    snprintf(b, sizeof b, "Layer mesh : cells:%.0f  faces:1  points:1\n", layered);
+    write_log(ll, b);
+    FAILIF(!mesher_calib_load(cs, &m, &k), "no calibration from the logs");
+    printf("calib: core x%.3f, layers x%.3f (share %.3f)\n", k.kCore, k.kLayers, k.layerShare);
+    FAILIF(fabs(k.kCore - 2) > 0.01 || fabs(k.kLayers - 0.25) > 0.01, "factors %g %g, not 2 and 0.25", k.kCore, k.kLayers);
+    double c1, l1, n1 = mesher_estimate_calibrated(&m, &s, &k, &c1, &l1);
+    FAILIF(fabs(n1 - layered) > 0.01 * layered, "calibrated %g, made %g", n1, layered);
+    /* a finer base size: the factors carry over */
+    MeshCfg f = m; f.base *= 0.7;
+    double cf, lf; mesher_estimate_parts(&f, &s, &cf, &lf);
+    double nf = mesher_estimate_calibrated(&f, &s, &k, NULL, NULL);
+    FAILIF(fabs(nf - (2 * cf + 0.25 * lf)) > 1, "finer: %g", nf);
+    /* another STL: no calibration */
+    MeshCfg o = m; pl_strlcpy(o.stl, "/elsewhere.stl", sizeof o.stl);
+    FAILIF(mesher_calib_load(cs, &o, &k), "calibrated from another part's mesh");
+    /* recorded again (a new Generate) after the logs: they are stale until snappy writes them again */
+    struct timespec ts = { 0, 20000000 }; nanosleep(&ts, NULL);
+    mesher_record_estimate(cs, &m, &s, false);
+    FAILIF(mesher_calib_load(cs, &m, &k), "calibrated from logs older than the estimate");
+    /* Redo the layers only: log.snappyLayers new, log.snappyHexMesh as it was */
+    mesher_record_estimate(cs, &m, &s, true);
+    nanosleep(&ts, NULL);
+    snprintf(b, sizeof b, "Layer mesh : cells:%.0f  faces:1  points:1\n", snapped + 0.5 * l0);
+    write_log(ll, b);
+    FAILIF(!mesher_calib_load(cs, &m, &k) || fabs(k.kLayers - 0.5) > 0.01, "layers only: %d %g", k.have, k.kLayers);
+    stl_free(&s);
+    printf("ok\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "calib")) return calib(argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "estimate")) {
         for (int i = 2; i < argc; i++) {
             MeshCfg m; memset(&m, 0, sizeof m);
@@ -134,7 +215,8 @@ int main(int argc, char **argv)
             stl_set_scale(&s, m.scale > 0 ? m.scale : 1);
             stl_split_part(&s, m.splitAngle, argv[i]);
             mesher_apply_names(&m, &s);
-            printf("%.0f %s\n", mesher_estimate_cells(&m, &s), argv[i]);
+            MeshCfg nl = m; nl.prism = false;
+            printf("%.0f %s  (without layers %.0f)\n", mesher_estimate_cells(&m, &s), argv[i], mesher_estimate_cells(&nl, &s));
             stl_free(&s);
         }
         return 0;

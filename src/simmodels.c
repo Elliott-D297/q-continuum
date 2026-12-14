@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "simsetup.h"
+#include "wallyplus.h"
 
 typedef struct {
     const char *word, *name, *hint;
@@ -130,6 +131,25 @@ double sim_wall_spacing(const SimSetup *s, double U, double L, double yplus, dou
     if (firstH) *firstH = 2 * yplus * s->nu / ut;
     if (delta) *delta = Re < 5e5 ? 4.91 * L / sqrt(Re) : 0.37 * L * pow(Re, -0.2);
     return Re;
+}
+
+bool sim_wall_design(const SimSetup *s, bool internal, double L, WpOut *o)
+{
+    WpIn in;
+    memset(&in, 0, sizeof in);
+    in.internal = internal; in.L = L; in.U = sim_ref_speed(s); in.nu = s->nu;
+    in.yplus = sim_yplus_target(s);
+    in.resolved = sim_wall_treatment(s) == WT_RESOLVED;
+    for (int i = 0; i < s->nB && in.n < WP_MAX; i++) {
+        const SimBoundary *b = &s->b[i];
+        if (sim_constraint(b->meshType) || (b->role != ROLE_INLET && b->role != ROLE_OUTLET)) continue;
+        WpPort *q = &in.port[in.n++];
+        q->name = b->name; q->kind = b->role == ROLE_INLET ? WP_INLET : WP_OUTLET;
+        q->area = b->area; q->perim = b->perim;
+        q->dh = b->role == ROLE_INLET && b->turbSpec == TI_DIAMETER ? b->dh : 0;
+        q->U = b->role == ROLE_INLET ? sim_inlet_speed(s, b) : 0;
+    }
+    return wp_design(&in, o);
 }
 
 double sim_yplus_of(const SimSetup *s, double U, double L, double firstH)

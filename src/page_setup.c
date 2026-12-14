@@ -15,6 +15,7 @@
 #include <ctype.h>
 #include "safety.h"
 #include "simsetup.h"
+#include "wallyplus.h"
 #include "foamdict.h"
 #include "precheck.h"
 #include "page_setup_int.h"
@@ -49,6 +50,12 @@ static int role_guess(const char *name, const char *type)
     return ROLE_WALL;
 }
 
+/* the STL boundaries' edge lengths: an inlet's or outlet's hydraulic diameter, 4 A / P, for the y+ helper */
+static void fill_perims(Case *c)
+{
+    for (int i = 0; i < SU.s.nB; i++) SU.s.b[i].perim = SU.s.b[i].fromStl ? stlmesh_region_perim(c, SU.s.b[i].name, NULL) : 0;
+}
+
 /* the boundaries: the STL's and the tunnel's (stlmesh_patches), then the mesh's own patches not among them */
 static void refresh(Case *c)
 {
@@ -64,6 +71,7 @@ static void refresh(Case *c)
             if (!have) p[n++] = (SimPatch){ b->name, b->role, b->meshType, false, b->area };
         }
         sim_set_boundaries(&SU.s, p, n);
+        fill_perims(c);
         return;
     }
     /* only a real mesh's patches (constant/polyMesh/boundary): without one the case's patch list comes from blockMeshDict
@@ -76,6 +84,7 @@ static void refresh(Case *c)
         p[n++] = (SimPatch){ c->patches[i].name, role_guess(c->patches[i].name, t), t, false, 0 };
     }
     sim_set_boundaries(&SU.s, p, n);
+    fill_perims(c);
 }
 
 /* the wind tunnel's free stream at a speed: along the mesher's flow direction */
@@ -435,6 +444,36 @@ static int yplus_advice_by_hand(Case *c, double avg, char *out, size_t cap)
               avg < 30 ? "Use low-Re walls (nutLowReWallFunction, k fixed at 0) or a y+-insensitive nutUSpaldingWallFunction, or make the first cell thicker."
                        : "Make the first cell thinner.");
     return 1;
+}
+
+bool setup_write_case(Case *c)
+{
+    su_sync(c);
+    return SU.s.nB > 0 && su_write_files(c, false);
+}
+
+bool setup_can_resolve_walls(Case *c)
+{
+    su_sync(c);
+    return SU.s.turb != TURB_LAMINAR && !sim_wall_why_not(&SU.s, WT_RESOLVED);
+}
+
+void setup_resolve_walls(Case *c)
+{
+    su_sync(c);
+    SU.s.wallTreat = WT_RESOLVED;
+    su_save();
+}
+
+bool setup_wall_target(Case *c, double *target, bool *resolved)
+{
+    char ini[PL_PATH]; sim_ini_path(c->s.path, ini, sizeof ini);
+    if (!pl_is_file(ini)) return false;
+    su_sync(c);
+    if (SU.s.turb == TURB_LAMINAR) return false;
+    *target = sim_yplus_target(&SU.s);
+    *resolved = sim_wall_treatment(&SU.s) == WT_RESOLVED;
+    return true;
 }
 
 int setup_yplus_advice(Case *c, double avg, double max, char *out, size_t cap)
@@ -1523,30 +1562,57 @@ float su_wall_rows(Case *c, float x, float y, float w, bool hints)
     for (int i = 0; i < WT__N; i++) why[i] = sim_wall_why_not(s, i);
     int wt = s->wallTreat;
     if (ui_segmented_why(ui_id("su-wall"), (Rectangle){ cr.x, cr.y, fminf(480, cr.width), 34 }, items, WT__N, &wt, why) && wt != s->wallTreat) { s->wallTreat = wt; su_save(); }
-    /* the helper: a flat plate as long as the part at the inflow speed */
-    double U = sim_ref_speed(s), L = s->forces && s->fr.lRef > 0 ? s->fr.lRef : SU.size, yp = sim_yplus_target(s), h1 = 0, d = 0, ut = 0;
-    double Re = L > 0 ? sim_wall_spacing(s, U, L, yp, &h1, &d, &ut) : 0;
-    char t[600];
-    if (!(Re > 0)) {
-        y += su_note(x, y + 4, w, "The y+ helper needs the part's size: choose an STL (Mesh > STL mesher), or type a reference length under Reports.") + 4;
+    /* the helper (2026-12-14): internal flow from the part's own openings (each inlet's speed through its hydraulic
+       diameter from the STL, the outlets' share of its flow: wallyplus.h); external, a plate as long as the part. A run's
+       own y+ on this mesh beats both. */
+    double L = s->forces && s->fr.lRef > 0 ? s->fr.lRef : SU.size, yp = sim_yplus_target(s);
+    bool resolved = sim_wall_treatment(s) == WT_RESOLVED;
+    WpOut wo;
+    bool internal = !SU.external && sim_wall_design(s, true, L, &wo);
+    if (!internal && !sim_wall_design(s, false, L, &wo)) {
+        y += su_note(x, y + 4, w, "The y+ helper needs the part's size and the inflow speed: choose an STL (Mesh > STL mesher) and set the inlet, "
+                                  "or type a reference length under Reports.") + 4;
         return y - y0;
     }
-    double r = 1.2, tot;
-    int nl = sim_layer_count(h1, d, r, &tot);
-    if (h1 >= 0.5 * d && sim_wall_treatment(s) == WT_FUNCTIONS) {
+    const WpPassage *g = &wo.p[wo.gov];
+    double h1 = wo.h1, d = wo.delta;
+    char t[1400], dl[32];
+    t[0] = 0;
+    #define TCAT(...) do { size_t tn_ = strlen(t); if (tn_ + 1 < sizeof t) pl_fmt_ui(t + tn_, sizeof t - tn_, __VA_ARGS__); } while (0)
+    if (!resolved && h1 >= 0.5 * d) {
         /* a slow or small flow: the log layer wall functions need isn't there; resolving the wall is the way */
-        double hr; sim_wall_spacing(s, U, L, 1, &hr, NULL, NULL);
-        pl_fmt_ui(t, sizeof t, "For y+ ≈ %.3g the first cell would be %s high (%.3g m/s over %.3g m, Re %.2g), but the boundary layer is only about %s thick: "
-                  "there is no log layer for wall functions to sit in. Resolve the wall instead (Walls: Resolved): y+ ≈ 1 wants a first cell of %s.",
-                  yp, fmt_len(h1), U, L, Re, fmt_len(d), fmt_len(hr));
-    } else
-        pl_fmt_ui(t, sizeof t, "For y+ ≈ %.3g the first cell is %s high (%.3g m/s over %.3g m, Re %.2g). The boundary layer grows to about %s; %d layer%s growing by %.2g "
-                  "cover it.", yp, fmt_len(h1), U, L, Re, fmt_len(d), nl, nl == 1 ? "" : "s", r);
+        static SimSetup r; r = *s; r.wallTreat = WT_RESOLVED;
+        WpOut wr; double hr = sim_wall_design(&r, internal, L, &wr) ? wr.h1 : 0;
+        TCAT("For y+ ≈ %.3g the first cell would be %s high (%s, Re %.2g), but the boundary layer is only about %s thick: there is no log layer for "
+             "wall functions to sit in. Resolve the wall instead (Walls: Resolved): y+ ≈ 1 wants a first cell of %s.",
+             yp, fmt_len(h1), internal ? g->name : "the part", g->Re, fmt_len(d), fmt_len(hr));
+    } else {
+        double r = 1.2, tot;
+        int nl = sim_layer_count(h1, d, r, &tot);
+        pl_strlcpy(dl, fmt_len(g->D), sizeof dl);
+        if (internal) {
+            TCAT("For y+ ≈ %.3g the first cell is %s high, set by %s, where the walls are sheared the most: %.3g m/s through its %s "
+                 "hydraulic diameter (Re %.2g).", yp, fmt_len(h1), g->name, g->U, dl, g->Re);
+            if (wo.n > 1) TCAT(" The other openings then get y+ %.2g to %.2g%s.", wo.ypMin, wo.ypMax,
+                               wo.raised ? " (raised so the slowest stays in the log layer)" : "");
+        } else
+            TCAT("For y+ ≈ %.3g the first cell is %s high (%.3g m/s over %.3g m, Re %.2g).", yp, fmt_len(h1), g->U, L, g->Re);
+        TCAT(" The boundary layer is about %s; %d layer%s growing by %.2g cover it.", fmt_len(d), nl, nl == 1 ? "" : "s", r);
+    }
     double first, cell; int n;
     bool stl = stlmesh_wall_layers(c, &first, &n, &cell);
-    if (stl) pl_fmt_ui(t + strlen(t), sizeof t - strlen(t), " The STL mesher's %d layer%s start at %s: y+ ≈ %.3g.", n, n == 1 ? "" : "s", fmt_len(first), sim_yplus_of(s, U, L, first));
-    else if (cell > 0) pl_fmt_ui(t + strlen(t), sizeof t - strlen(t), " The STL mesher has no prism layers yet: the first cell is its surface cell, %s (y+ ≈ %.3g).",
-                                 fmt_len(cell), sim_yplus_of(s, U, L, cell));
+    double ypOf = 0.5 / s->nu * g->utau;                  /* y+ per metre of first cell, where it is highest */
+    if (stl) TCAT(" The STL mesher's %d layer%s start at %s: y+ ≈ %.3g there.", n, n == 1 ? "" : "s", fmt_len(first), first * ypOf);
+    else if (cell > 0) TCAT(" The STL mesher has no prism layers yet: the first cell is its surface cell, %s (y+ ≈ %.3g).", fmt_len(cell), cell * ypOf);
+    /* what the last run on this very mesh measured */
+    double mAvg = 0, mMax = 0, hm = 0;
+    if (cell > 0 && chart_yplus_now(&mAvg, &mMax) && stlmesh_mesh_current(c) == 1) {
+        hm = wp_rescale(stl ? first : cell, mAvg, mMax, yp, resolved);
+        if (hm > 0) TCAT(" The last run on this mesh measured y+ %.3g on average (at most %.3g): for y+ ≈ %.3g its first cell wants %s, "
+                         "which is what Send uses.", mAvg, mMax, yp, fmt_len(hm));
+    }
+    #undef TCAT
+    double hSend = hm > 0 ? hm : h1;
     float bw = ui_button_width(ICON_LAYERS, "Send to the STL mesher");
     bool side = cell > 0 && w - bw - 16 >= 360;
     float tw = side ? w - bw - 16 : w;
@@ -1554,11 +1620,12 @@ float su_wall_rows(Case *c, float x, float y, float w, bool hints)
     if (cell > 0) {
         Rectangle br = side ? (Rectangle){ x + w - bw, y + 4 + fmaxf(0, (th - 34) / 2), bw, 34 } : (Rectangle){ x, y + 4 + th + 8, bw, 34 };
         if (ui_button(ui_id("su-yplus-send"), br, ICON_LAYERS, "Send to the STL mesher", BTN_SECONDARY)) {
-            double f; int k;
-            if (stlmesh_set_wall_layers(c, h1, &f, &k))
-                ui_toast(TOAST_OK, "STL mesher: %d prism layer%s from %s (y+ ≈ %.3g). Generate the mesh again to use %s", k, k == 1 ? "" : "s", fmt_len(f),
-                         sim_yplus_of(s, U, L, f), k == 1 ? "it" : "them");
-            else ui_toast(TOAST_WARN, "y+ %.3g needs more than 60 layers on the STL mesher's %s surface cells: make its minimum size smaller first", yp, fmt_len(cell));
+            WallLayerPlan lp; char pt[300];
+            if (stlmesh_set_wall_layers(c, hSend, &lp)) {
+                stlmesh_plan_text(&lp, pt, sizeof pt);
+                ui_toast(TOAST_OK, "STL mesher: %s (y+ ≈ %.3g). Generate the mesh again to use them", pt, hm > 0 ? yp * lp.first / hSend : lp.first * ypOf);
+            } else ui_toast(TOAST_WARN, "y+ %.3g wants a first cell of %s, which can't be grown on the STL mesher's %s surface cells even 3 levels finer: "
+                            "make its base size smaller first", yp, fmt_len(hSend), fmt_len(cell));
         }
         if (!side) th += 50;
     }

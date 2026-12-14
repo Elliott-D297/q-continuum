@@ -185,6 +185,10 @@ static void cost(void)
     NEAR(o.solveMB - 150, 6243708 / 1024.0, 0.10, "simpleFoam 4.69 M cells, memory");
     NEAR(calc_mesh_mb(353578), 869140 / 1024.0, 0.10, "snappyHexMesh motorBike 354 k cells, peak memory");
     NEAR(calc_mesh_mb(1892342), 3864228 / 1024.0, 0.10, "snappyHexMesh motorBike 1.89 M cells, peak memory");
+    /* 16 processes, the user's intake 2026-12-14: castellate+snap 1.63 M cells 4.06 GB, layers to 6.27 M 11.3 GB (all ranks) */
+    NEAR(calc_mesh_mb_np(1631917, 16), 4.06 * 1024, 0.10, "snappyHexMesh 16 processes, 1.63 M snapped, peak memory");
+    NEAR(calc_mesh_mb_np(6270000, 16), 11.3 * 1024, 0.20, "snappyHexMesh 16 processes, 6.27 M with layers, peak memory");
+    CHECK(calc_mesh_mb_np(1e6, 1) == calc_mesh_mb(1e6), "one process: the serial figure");
 }
 
 int main(void)

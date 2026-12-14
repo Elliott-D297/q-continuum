@@ -41,6 +41,80 @@ smooth 25 mm pipe, y+ = 1: Re = 2 × 0.025 / 1.993 × 10⁻⁷ = 2.508 × 10⁵;
 has about a fifth of water's kinematic viscosity (1.99 × 10⁻⁷ against 1.00 × 10⁻⁶ m²/s): the first cell is several times
 thinner than for water at the same speed.
 
+### y+ from the part's openings (2026-12-14)
+
+Physics > Setup's y+ helper and the Calculators dialog (filled from the case) now work from the case itself
+(`wallyplus.c`, `sim_wall_design`), not a flat plate as long as the part:
+
+- **Internal flow.** Each inlet's speed (its own, or its flow rate over its STL area) through its hydraulic diameter
+  D_h = 4 A / P, from the STL region's area and edge length (`stl_region_perimeters`: the edges whose other triangle is in
+  another region). The outlets carry the inlets' volume flow at one speed, Q / their area. Each opening is a smooth pipe:
+  Fanning C_f = 16 / Re laminar, Haaland turbulent (f / 4). The fluid's ρ and ν are the setup's, at the operating
+  pressure and starting temperature for a gas.
+- **Which opening sets the first cell.** Resolved walls: the most-sheared (largest u_τ), so y+ stays at or under the target
+  everywhere. Wall functions: the most-sheared at the target, raised if needed so the least-sheared stays at 30.
+- **External flow.** The plate above, as before.
+- **A run's own y+ beats both.** When the last run on this very mesh wrote the walls' y+, the helper scales the mesh's
+  first cell by target / measured (resolved: the mean to the target and the greatest to 5 × the target at most; wall
+  functions: the mean to the target, kept under 300 at the greatest when it can) and Send uses that.
+
+**Given.** A 50 mm round inlet at 20 m/s and four 40 mm round outlets, air (ν 1.5 × 10⁻⁵ m²/s), resolved walls, y+ 1.
+**Solution.** Inlet: Re = 66 667, Haaland 1/√f = −1.8 log₁₀(6.9 / Re) = 7.173, f = 0.019435, C_f = 0.004859,
+u_τ = 20 √(C_f / 2) = 0.9858 m/s, **h₁ = 2 ν / u_τ = 30.43 µm**. Outlets: Q = 20 × 1.9635 × 10⁻³ = 0.03927 m³/s over
+5.0265 × 10⁻³ m² = 7.8125 m/s, Re 20 833, C_f 0.006372, u_τ 0.44098: y+ there 0.447. The inlet governs.
+One 20 mm outlet instead (a nozzle) takes 125 m/s and governs; wall functions (y+ 50) on the first layout are raised so the
+outlets keep 30: the inlet then gets 67. (`test_wallyplus`, all of these.)
+
+### The mid-run y+ fix (2026-12-14)
+
+While a run writes its walls' y+ and the mean has settled (20 writes, within 20 % of 10 writes before) off target on an
+STL mesh made from the current settings, a band over the run chart offers the fix (`page_yfix.c`):
+
+- **Wall functions with a y+ that suits resolved walls** (2 or less on average, 5 at most; k-omega SST's automatic walls on
+  a mesh with layers often are): *Stop, resolve and rerun* sets Walls: Resolved and starts over on the same mesh.
+- **Otherwise** *Stop, remesh and rerun*: the first cell from the measured y+ (above), the STL mesher's layers for it, the
+  run stopped, its results to the case's trash, the mesh generated, the case files written for it and the run started over.
+  Each stage waits for the job before it to end.
+
+**What snappyHexMesh will grow.** Measured on the test box (10 mm surface cells, the layers added on their own to the
+snapped mesh), the first layer as a share of the surface cell under it:
+
+| Layers | Growth | First / cell | Stack (cells) | Grown |
+|---|---|---|---|---|
+| 8 | 1.2 | 0.084 | 1.5 | all |
+| 10 | 1.3 | 0.024 | 1.2 | all |
+| 11 | 1.3 | 0.022 | 1.23 | all |
+| 12 | 1.3 | 0.017 | 1.24 | 4.5 to 8.6 of 12 |
+| 14 | 1.3 | 0.010 | 1.27 | 0.1 to 1.7 |
+| 20 | 1.2 | 0.011 | 2.0 | 0.1 to 3.6 |
+| 22 | 1.2 | 0.011 | 3.0 | 0.1 to 3.6 |
+
+The flat first cells fail snappy's quality checks. So the layers (`plan_wall_layers`, for the fix and for every Send to the
+STL mesher) keep the first layer at **0.025 of its surface cell or more**, refining the walls' surface cells a level (half the
+size, the target and minimum size halved) at a time, up to three, until it is; the outer layer at 0.3 of the cell or more
+and the stack at 1.5 cells or less, growing by 1.2, 1.25 or 1.3. The old rule (as many layers as reach half the cell at 1.2)
+asked the box for 22 layers 3 cells thick from 109 µm: they collapsed and the walls' y+ went from 19 to 90. With the new
+one (two levels finer, 2.5 mm cells, 10 layers growing by 1.25) it went from 17 to 20 down to 3 to 3.9, about 0.7 where the
+layers grew; the box's sharp corners keep a few cells without, and a second fix takes it nearer 1. (Journey `t_yfix`.)
+
+### The cell estimate learns from the last mesh (2026-12-14)
+
+Generate records the estimate it was made from (`mesher/estimate.txt`: the cells before the layers and in them); the logs
+then say what snappyHexMesh made (`Snapped mesh`, `Layer mesh`), and the Generate step shows the estimate scaled by those
+ratios for later settings of the same STL, split into the cells before the layers and in them. A part's shape (its
+curvature, its narrow gaps, where layers can't grow) is what the general estimate misses, and it stays from one mesh to the
+next. (`stlmesh_calib` test.)
+
+**The layers had been collapsing.** On 2 or more mesh processes the layers ran on a mesh put back together and split
+again (reconstructParMesh, decomposePar), which drops cellLevel and pointLevel: snappy then took every cell for level 0 and
+its relative layer sizes came out 4 or 16 times too thick, so they collapsed (the user's intake: 0.2 to 0.5 of 17 layers,
+1.73 M cells against the 8.2 M estimated). The layers now run on the snap stage's own processor meshes; the kept mesh for
+Redo the layers only is kept split, with them (`mesher/snapped/processor*`). The same intake: 13 of 17 layers on five of its
+six walls and 6.17 M cells. It also fails checkMesh with 29 to 44 cells of zero volume in three spots of the plenum's top
+and bottom: so does one snappyHexMesh pass with castellation, snapping and layers together on the same dictionaries, and 50
+layer iterations or 3 outer passes don't clear them. These settings (17 layers, 98 % of the base size) are hard on that
+geometry; the old "Mesh OK" was a mesh with no layers.
+
 ### Fluid properties
 
 | Fluid | State | ρ kg/m³ | μ Pa s | cp J/(kg K) | k W/(m K) | σ N/m | c m/s |
@@ -75,7 +149,7 @@ r becomes 1.2025 (found by bisection) so the 25 cells still fill 0.05 m.
 
 ## 3. Cells, memory and run time
 
-    memory to mesh  M_mesh  = 180 MB + N × 2.0 kB                       (snappyHexMesh's peak, one process)
+    memory to mesh  M_mesh  = 180 MB + N × 2.0 kB + 60 MB × (P − 1)     (snappyHexMesh's peak, all P processes)
     memory to solve M_solve = 150 MB × P + N × m_cell                   (m_cell 1.3 kB simpleFoam ... 2.5 kB interFoam)
     time a step     t_step  = N × c × k_solver × nOuter / S(P)
                     c       = 2.25 µs × (N / 10⁶)^0.2,   S(P) = P × e^(log₂ P)
@@ -91,6 +165,10 @@ than 90 % of the free memory, from its own button and from the step bar's (journ
 snappyHexMesh dictionaries are in system/, as before.
 
 ### Where the numbers come from
+
+snappyHexMesh on 16 processes (the user's intake, 2026-12-14): castellate and snap to 1.63 M cells peaked at 4.06 GB in
+all, the layers to 6.27 M at 11.3 GB; 60 MB a process past the first puts both a little under the formula (4.2 and
+13.3 GB). (`test_calc`.)
 
 Measured on this machine (32 threads, 31 GB, WSL2) with OpenFOAM v2606, 2026-11-21:
 

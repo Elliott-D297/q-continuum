@@ -293,6 +293,10 @@ static const double MESH_KB_CELL = CALC_MESH_KB_CELL, MESH_MB_BASE = CALC_MESH_M
 static const double PAR_EFF = CALC_PAR_EFF;       /* parallel efficiency per doubling of processes */
 
 double calc_mesh_mb(double cells) { return MESH_MB_BASE + cells * MESH_KB_CELL / 1024.0; }
+/* each process past the first adds its own copy of the surfaces and MPI's buffers: measured 2026-12-14 on 16 processes
+   (the user's intake, 1.63 M cells snapped at 4.06 GB, 6.27 M with layers at 11.3 GB), 60 MB a process puts both a
+   little under the figure (4.2 and 13.3 GB) */
+double calc_mesh_mb_np(double cells, int np) { return calc_mesh_mb(cells) + 60.0 * (np > 1 ? np - 1 : 0); }
 
 bool calc_cost(const CalcCostIn *in, CalcCostOut *o, Working *wk)
 {

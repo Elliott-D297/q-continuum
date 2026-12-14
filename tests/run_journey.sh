@@ -19,8 +19,10 @@ grep '^#settings: ' "$script" | sed 's/^#settings: //' | SB=$sb envsubst '$SB' >
 [ -z "${QC_KEEP_SANDBOX:-}" ] && [ -n "${QC_SEED_CASES:-}" ] && for c in $QC_SEED_CASES; do cp -a "$c" "$sb/ws/"; done
 export OUT=$out LAUNCH=$out/launches.txt SB=$sb QC_TESTS=$here QC_APP=$bin   # QC_TESTS: shell steps find tests/tools; QC_APP: the binary (command-line mode)
 envsubst '$OUT $LAUNCH $SB' < "$script" > "$out/script${QC_PHASE:-}.qcs"
+# "#env: K=v" lines in the script go to the app's environment ($QC_TESTS expanded), as QC_APP_ENV does: a stand-in tool
+appenv=$(grep '^#env: ' "$script" | sed 's/^#env: //' | envsubst '$QC_TESTS' | tr '\n' ' ')
 SB=$sb XDG_CONFIG_HOME=$sb/cfg XDG_CACHE_HOME=$sb/cache QC_TEST_DEME_HOME=$sb/home QC_TEST_LAUNCH=$out/launches.txt QC_TEST_TERMINAL=$out/terminal.txt QC_VIDEOS=$out/videos \
-    timeout ${QC_TIMEOUT:-600} env ${QC_APP_ENV:-} "$bin" --hidden --script "$out/script${QC_PHASE:-}.qcs" "$@" > "$out/journey${QC_PHASE:-}.log" 2>&1
+    timeout ${QC_TIMEOUT:-600} env ${QC_APP_ENV:-} $appenv "$bin" --hidden --script "$out/script${QC_PHASE:-}.qcs" "$@" > "$out/journey${QC_PHASE:-}.log" 2>&1
 rc=$?
 # reap anything still running inside the sandbox (mpirun ranks of an interrupted run)
 [ -z "${QC_NO_REAP:-}" ] && for p in /proc/[0-9]*; do

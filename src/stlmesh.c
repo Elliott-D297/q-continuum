@@ -985,6 +985,7 @@ static bool mesher_load_file(const char *p, MeshCfg *m)
         char kind[16] = "";
         sscanf(v, "%15s %lf %lf %lf %lf %lf %lf %lf %lf", kind, &z->a[0], &z->a[1], &z->a[2], &z->b[0], &z->b[1], &z->b[2], &z->r, &z->sizePct);
         z->kind = !strcmp(kind, "sphere") ? ZONE_SPHERE : !strcmp(kind, "cylinder") ? ZONE_CYLINDER : ZONE_BOX;
+        z->improve = strstr(v, " improve") != NULL;
     }
     m->nNames = (int)ini_num(ini, "boundaries", 0);
     if (m->nNames > STL_MAX_REGIONS) m->nNames = STL_MAX_REGIONS;
@@ -1038,7 +1039,8 @@ static void cfg_text(const MeshCfg *m, Str *bp, bool sig)
     str_catf(&b, "# zoneN = kind  a(x y z)  b(x y z)  radius  size_pct   (box: a = min, b = max; sphere: a = centre; cylinder: a, b = ends)\nzones = %d\n", m->nZones);
     for (int i = 0; i < m->nZones; i++) {
         const MeshZone *z = &m->zone[i];
-        str_catf(&b, "zone%d = %s %.6g %.6g %.6g %.6g %.6g %.6g %.6g %g\n", i, ZONE_WORD[z->kind], z->a[0], z->a[1], z->a[2], z->b[0], z->b[1], z->b[2], z->r, z->sizePct);
+        str_catf(&b, "zone%d = %s %.6g %.6g %.6g %.6g %.6g %.6g %.6g %g%s\n", i, ZONE_WORD[z->kind], z->a[0], z->a[1], z->a[2], z->b[0], z->b[1], z->b[2], z->r, z->sizePct,
+                 z->improve ? " improve" : "");
     }
     str_catf(&b, "# boundaryN = name type, in the order of the regions in constant/triSurface/geometry.stl\nboundaries = %d\n", m->nNames);
     for (int i = 0; i < m->nNames; i++) str_catf(&b, "boundary%d = %s %s\n", i, m->names[i], sig ? foam_type(m->types[i]) : BT_NAME[m->types[i]]);

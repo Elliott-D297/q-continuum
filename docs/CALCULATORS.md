@@ -153,6 +153,75 @@ never starts its rerun on a severe mesh. (`test_meshimprove` reads the intake's 
 `t_mesh_improve`: a small intake, `tests/tools/gen_mini_intake.py`, with 10 layers 3 cells thick and snappy's
 medial-axis guards off left illegal faces; one pass, 5 layers in one cell from the same first layer, passes.)
 
+### Iterative meshing again and again, refinement, Ask Claude (2026-12-14, docs/MESH_SETUP_PLAN.md)
+
+The user: "improve the mesh refinement / allow me to do it again and again", then "also make an option to send the mesh
+to a claude agent". What changed in the loop above:
+
+- **Rounds.** Improve the mesh is there for any snappy 3-D mesh: **Improve the mesh** while checkMesh fails, **Improve
+  the quality** / **Improve it again** once it passes. Each press is a round of up to the passes allowed; rounds go on
+  from the last one. The pass table keeps growing (40 passes; the last 12 shown, the rounds marked). The record is
+  `mesher/improve/state`, saved with the mesh's signature, so it is back after a restart and dropped when Generate makes
+  another mesh.
+- **Every change starts from the best pass's settings.** Before this, a pass that came out worse left its settings for
+  the next. A change that didn't beat the best isn't tried again from it (**Forget what was tried** clears that). The
+  limits go further each time they help (non-orthogonality 60, 55, 50 ... to 45).
+- **A passing mesh's round aims at quality.** It is compared on, in order:
+  1. layers lost (coverage down by more than 5 % of those asked for);
+  2. the worst non-orthogonality, 1° apart;
+  3. the worst skewness, 0.2 apart;
+  4. coverage.
+- **snappy held to checkMesh's limits** (meshQualityDict overrides):
+  - `maxBoundarySkewness` 4 where checkMesh flags skewness. OpenFOAM's default lets boundary faces reach 20, and checkMesh
+    flags over 4.
+  - `maxNonOrtho` lower, first in the layer stage only, then the whole mesh.
+
+- **What counts as illegal: snappy's defects only.** snappy's "illegal faces" mostly count faces over its own
+  non-orthogonality and skewness limits, which Improve tightens: on the intake's broken mesh 1055 of the 1207. The real
+  defects were 152: pyramid volume 42, tet quality 104, concavity 1, interpolation weights 3, volume ratio 1, twist 1. QC
+  counts only those (`mi_defects`, from the last "Checking faces in error" block). Non-orthogonality and skewness are
+  judged by checkMesh's numbers, alike for every pass.
+
+  A mesh is **clean** when checkMesh passes, snappy left no defects and no face is over 70° non-orthogonal (checkMesh's
+  severe faces). The mini intake of `t_mesh_improve` had only faces over 70° (72.4°): its loop goes:
+  1. maxNonOrtho 60: no change;
+  2. the stack held to one cell: 52.8°, clean.
+- **Refined where checkMesh flags faces.** After checkMesh, Generate converts its face sets to text
+  (`foamToVTK -faceSet ... -legacy -ascii`, about half a second, into `mesher/improve/flagged`). The faces are grouped
+  (closer than 4 wall cells). Each group gets a sphere zone with cells half the wall cell, at least 3 cells across, tagged
+  `improve` in mesher.ini. Again: a level finer, at most 2. Used when snapping is at fault or a few faces fail.
+- **Smoother refinement transitions:** volume growth 1.2, then 1.1, then 1.07 (`nCellsBetweenLevels` 3, 5, 7), the whole mesh.
+- **Ask Claude.** Runs the Claude Code CLI (`claude -p`, the user's own login) in the case:
+  - it reads `mesher/improve/claude/brief.md`, then the logs and dictionaries it names;
+  - read-only tools (Read, Grep, Glob), `--permission-mode dontAsk`, no saved session, none of a Claude Code session's
+    variables passed on;
+  - it answers to a JSON schema, with a summary and up to 8 changes.
+
+  Each change is checked before it is shown (`meshagent.c`):
+  - Overrides only in snappyHexMeshDict and meshQualityDict, with values fit for the keyword (no `;`, no directives,
+    not `geometry`).
+  - Settings from a fixed list of 14 mesher.ini keys, each with a range.
+  - Sphere zones, in the free slots.
+
+  **Try it as a pass** runs the checked changes as one Improve pass, kept only if better. One test call cost $0.20, as the
+  CLI reported. `QC_CLAUDE` points at another binary (journey `t_mesh_agent` uses `tests/tools/fake_claude.sh`, which
+  also checks it is called read-only).
+
+**On the user's intake** (a copy), improve_passes 3, 2026-12-14:
+
+| Round | Pass | Change | Result |
+|---|---|---|---|
+| | 1 | the mesh on disk (one layer, after the earlier Improve) | 1 failed check (5 skewed faces, 8.96), 64.6° |
+| 1 | 2 | maxBoundarySkewness 4, layer stage only (40 s) | **Mesh OK**, 2.00 M cells, 1 of 1 layers, 64.6°, skewness 3.69 |
+| 2 | 3 | maxNonOrtho 60, layer stage (40 s) | 60.0° |
+| 2 | 4 | maxNonOrtho 55, layer stage (51 s) | **56.4°** (best) |
+| 2 | 5 | maxNonOrtho 50, layer stage (46 s) | 56.4° (the snapped mesh's own worst): no better, pass 4 put back |
+| 3 (after a restart) | 6 | maxNonOrtho 50, the whole mesh (140 s) | 55.7° (under 1° better: a tie) |
+| 3 | 7 | more snapping (184 s) | **55.0°, skewness 3.35** (best) |
+| 3 | 8 | maxNonOrtho 50, layer stage (47 s) | 54.8°: a tie, pass 7 put back |
+
+The layers stayed grown (0.997 to 0.999 of 1) throughout.
+
 ### The cell estimate learns from the last mesh (2026-12-14)
 
 Generate records the estimate it was made from (`mesher/estimate.txt`: the cells before the layers and in them); the logs

@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include "app.h"
 #include "calc.h"
+#include "meshimprove.h"
 #include "precheck.h"
 #include "teach.h"
 #include "assets.h"
@@ -733,10 +734,16 @@ static void generate(Case *c)
                  "else rm -rf .qc-prepoly; echo 'Q-Continuum: polyhedra checked: no cells inside out'; fi", pflags);
         job_add(A.cj, "polyDualMesh", "polyDualMesh (to polyhedra)", pd, "log.polyDualMesh", false);
     }
-    char cm[300];
-    snprintf(cm, sizeof cm, "checkMesh%s%s%s %s", mo_cmd_flag(&ov, "checkMesh", "-allGeometry", false) ? " -allGeometry" : "",
+    char cm[1400];
+    int cn = snprintf(cm, sizeof cm, "checkMesh%s%s%s %s", mo_cmd_flag(&ov, "checkMesh", "-allGeometry", false) ? " -allGeometry" : "",
              mo_cmd_flag(&ov, "checkMesh", "-allTopology", false) ? " -allTopology" : "",
              mo_cmd_flag(&ov, "checkMesh", "-meshQuality", false) ? " -meshQuality" : "", mo_cmd_extra(&ov, "checkMesh"));
+    if (STLP.m.mesher == MESHER_SNAPPY && !STLP.m.twoD && cn > 0 && cn < (int)sizeof cm)
+        /* where the faces checkMesh flags are (its face sets, as text), for Improve the mesh to refine there; checkMesh's
+           own exit status kept */
+        snprintf(cm + cn, sizeof cm - (size_t)cn, "\ns=$?; rm -rf " MI_FLAGGED_DIR "; for f in constant/polyMesh/sets/*Faces; do [ -f \"$f\" ] || continue; "
+                 "foamToVTK -faceSet \"$(basename \"$f\")\" -legacy -ascii -noZero -latestTime -no-point-data -name " MI_FLAGGED_DIR " > /dev/null 2>&1; done; "
+                 "exit $s");
     extrude_add_steps(c, A.cj);                            /* an extrusion in the mesh's recipe (Block builder > Extrude) */
     job_add(A.cj, "checkMesh", "checkMesh", cm, "log.checkMesh", false);
     mo_free(&ov);

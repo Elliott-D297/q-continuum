@@ -1,0 +1,55 @@
+# Ask Claude about this mesh (2026-12-14, the user: "also make an option to send the mesh to a claude agent";
+# docs/MESH_SETUP_PLAN.md M8). A stand-in for the Claude Code CLI (tools/fake_claude.sh, through QC_CLAUDE) checks it is
+# called read-only with the brief written, and answers with one change and one QC must refuse (not a mesh file). The
+# answer is shown; "Try it as a pass" runs it as an Improve pass (the layer stage only) and the round ends.
+#env: QC_CLAUDE=$QC_TESTS/tools/fake_claude.sh
+budget p95 80 max 900
+shell python3 "$QC_TESTS/tools/gen_mini_intake.py" $SB/ws/mini.stl && mkdir -p $SB/ws/ag/system && printf 'FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }\napplication simpleFoam;\nstartTime 0;\nendTime 10;\ndeltaT 1;\nwriteControl timeStep;\nwriteInterval 10;\n' > $SB/ws/ag/system/controlDict
+open $SB/ws/ag
+click nav:mesh
+wait-until page Mesh
+click text:STL mesher
+wait 5
+click stl-path
+enter $SB/ws/mini.stl
+wait 10
+click stl-next
+wait 3
+click stl-next
+wait 5
+click stl-name-kinds
+wait 5
+click stl-next
+wait 5
+click stl-nl
+key A ctrl
+enter 3
+wait 3
+click stl-next
+wait 5
+click stl-gen
+wait-until job running timeout 20
+wait-until job finished timeout 900
+wait-until job idle timeout 60
+wait 3
+wheel -10 text:Processes
+wait 1
+assert text Ask Claude
+click ag-ask
+wait-until text Claude's suggestion timeout 120
+wait 2
+screenshot $OUT/1_answer.png
+assert text Stand-in answer
+assert text Not used
+assert text Try it as a pass
+assert file mesher/improve/claude/brief.md
+wheel -5 text:Stand-in answer
+wait 1
+click ag-try
+wait-until text Improving the mesh timeout 30
+wait-until text Claude's changes tried timeout 600
+wait-until job idle timeout 60
+wait 2
+screenshot $OUT/2_tried.png
+assert text featureAngle
+shell cp mesher/advanced.ini $OUT/adv.final 2>/dev/null; cp log.askClaude $OUT/ 2>/dev/null

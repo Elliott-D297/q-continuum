@@ -1,0 +1,10 @@
+{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.4812,"result":"{}","structured_output":{"summary":"The layer stage leaves 5 boundary faces skewed past checkMesh's 4: snappy allows 20 there. Holding it to 4 keeps the layers.","layersOnly":true,"changes":[
+ {"kind":"override","file":"system/meshQualityDict","path":"maxBoundarySkewness","value":"4","why":"checkMesh flags boundary faces over 4"},
+ {"kind":"setting","path":"prism_layers","value":"3","why":"more layers for y+"},
+ {"kind":"setting","path":"prism_stretching","value":1.15,"why":"gentler growth"},
+ {"kind":"override","file":"system/controlDict","path":"endTime","value":"5","why":"not a mesh file"},
+ {"kind":"setting","path":"stl","value":"/etc/passwd","why":"not allowed"},
+ {"kind":"setting","path":"prism_layers","value":"500","why":"out of range"},
+ {"kind":"override","file":"system/snappyHexMeshDict","path":"addLayersControls/nGrow","value":"1; #calc x","why":"injection"},
+ {"kind":"zone","centre":[0.39,0.135,0.03],"radius":0.004,"sizePct":12.5,"why":"the flagged faces"}
+]}}

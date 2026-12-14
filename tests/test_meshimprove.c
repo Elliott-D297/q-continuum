@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "meshimprove.h"
+#include "meshagent.h"
 #include "pl_util.h"
 
 static int fails;
@@ -28,6 +29,10 @@ int main(int argc, char **argv)
     /* snappy's own final checks */
     CHECK(mi_illegal(snap) == 0, "snap stage clean: %ld", mi_illegal(snap));
     CHECK(mi_illegal(l4) == 1207, "4 layers: %ld illegal faces, expected 1207", mi_illegal(l4));
+    /* of those, defects: pyramid volume 42, tet quality 104, concavity 1, weights 3, volume ratio 1, twist 1 = 152 (the other
+       1055: non-orthogonality over snappy's 65, left to checkMesh's numbers) */
+    CHECK(mi_defects(l4) == 152, "4 layers: %ld defects, expected 152", mi_defects(l4));
+    CHECK(mi_defects(snap) == 0 && mi_defects(NULL) == -1, "snap clean: no defects; no log: -1");
     CHECK(mi_illegal(l1) == 0, "1 layer: %ld", mi_illegal(l1));
     CHECK(mi_illegal("no such line") == -1, "no final check: -1");
 
@@ -53,7 +58,7 @@ int main(int argc, char **argv)
     CHECK(mi_cmp(&good, &bad) < 0 && mi_cmp(&bad, &good) > 0, "the clean pass is the better");
     char s[300];
     mi_summary(&bad, s, sizeof s);
-    CHECK(strstr(s, "5 failed checks") && strstr(s, "321 inside out") && strstr(s, "1207 illegal faces") && strstr(s, "2.97 M cells"), "summary: %s", s);
+    CHECK(strstr(s, "5 failed checks") && strstr(s, "321 inside out") && strstr(s, "152 illegal faces") && strstr(s, "2.97 M cells"), "summary: %s", s);
     mi_summary(&good, s, sizeof s);
     CHECK(!strncmp(s, "Mesh OK", 7) && strstr(s, "1 of 1 layers"), "summary: %s", s);
 
@@ -63,30 +68,38 @@ int main(int argc, char **argv)
        Held to one cell keeping it: 2 layers would be 0.5787 x 2.2 = 1.273 > 1, so one, 0.5787 of the cell */
     MeshCfg m; memset(&m, 0, sizeof m);
     m.mesher = MESHER_SNAPPY; m.base = 0.0025; m.targetPct = 100; m.minPct = 25; m.prism = true; m.layers = 4;
-    m.prismPct = 98.9607; m.stretch = 1.2; m.evenLayers = -1; m.evenAuto = true;
+    m.prismPct = 98.9607; m.stretch = 1.2; m.evenLayers = -1; m.evenAuto = true; m.maxNonOrtho = 65; m.maxSkew = 4;
     double h = mesher_layer_cell(&m);
     NEAR(h, 0.000625, 1e-9, "wall cell");
     MeshOverrides ov; mo_init(&ov);
     MiChange ch;
-    CHECK(mi_next(&bad, 0, &m, h, true, &ov, &ch), "a change after the bad pass");
+    CHECK(mi_next(&bad, 0, &m, h, true, &ov, NULL, &ch), "a change after the bad pass");
     CHECK(ch.step == MI_STACK_1 && ch.layersOnly, "first: stack to one cell, layers only (step %d)", ch.step);
     CHECK(m.layers == 1, "one layer fits: %d", m.layers);
     NEAR(m.prismPct * m.base / 100 / h, 0.5787, 0.002, "the first layer kept (0.5787 of the cell)");
     CHECK(m.evenLayers == 1, "even surface cells pinned, so the snapped mesh still fits");
     CHECK(strstr(ch.what, "1 layer from 362 µm"), "what: %s", ch.what);
-    /* the next: 0.75 of a cell is already met, and one layer 0.5 to 0.75 of the cell too (0.5787): no layers */
     unsigned tried = 1u << MI_STACK_1;
-    CHECK(mi_next(&bad, tried, &m, h, true, &ov, &ch) && ch.step == MI_LAYERS_OFF, "then no layers (step %d)", ch.step);
+    /* the next: 0.75 of a cell is met, one layer 0.5 to 0.75 too: snappy's skewness held to checkMesh's (a layers-only pass)
+       before the layers go */
+    MeshOverrides ovs; mo_init(&ovs);
+    { MeshCfg mm = m; CHECK(mi_next(&bad, tried, &mm, h, true, &ovs, NULL, &ch) && ch.step == MI_QUAL_SKEW && ch.layersOnly, "then skewness held (step %d)", ch.step); }
+    mo_free(&ovs);
+    tried |= 1u << MI_QUAL_SKEW;
+    CHECK(mi_next(&bad, tried, &m, h, true, &ov, NULL, &ch) && ch.step == MI_LAYERS_OFF, "then no layers (step %d)", ch.step);
     /* from 4 layers 3.1 cells thick, with the stack steps tried: one layer of 0.5787 of the cell (kept: in 0.5 to 0.75) */
     MeshCfg m4 = m; m4.prism = true; m4.layers = 4; m4.prismPct = 98.9607; m4.stretch = 1.2;
-    CHECK(mi_next(&bad, 1u << MI_STACK_1 | 1u << MI_STACK_06, &m4, h, true, &ov, &ch) && ch.step == MI_ONE_LAYER && m4.layers == 1, "one layer (step %d)", ch.step);
+    CHECK(mi_next(&bad, 1u << MI_STACK_1 | 1u << MI_STACK_06, &m4, h, true, &ov, NULL, &ch) && ch.step == MI_ONE_LAYER && m4.layers == 1, "one layer (step %d)", ch.step);
     NEAR(m4.prismPct * m4.base / 100 / h, 0.5787, 0.002, "one layer, its thickness kept");
     m.prism = true;
     tried |= 1u << MI_STACK_06 | 1u << MI_ONE_LAYER;
-    CHECK(mi_next(&bad, tried, &m, h, true, &ov, &ch) && ch.step == MI_LAYERS_OFF && !m.prism && !ch.layersOnly, "then no layers");
+    CHECK(mi_next(&bad, tried, &m, h, true, &ov, NULL, &ch) && ch.step == MI_LAYERS_OFF && !m.prism && !ch.layersOnly, "then no layers");
     tried |= 1u << MI_LAYERS_OFF;
-    CHECK(!mi_next(&bad, tried, &m, h, true, &ov, &ch), "nothing left for the layers (snapping can't mend them)");
-    CHECK(!mi_next(&good, 0, &m, h, true, &ov, &ch), "nothing to do on a clean mesh");
+    CHECK(!mi_next(&bad, tried, &m, h, true, &ov, NULL, &ch), "nothing left for the layers (snapping can't mend them)");
+    /* a clean mesh: quality (m has no layers now: the whole mesh with non-orthogonality held lower) */
+    { MeshOverrides og; mo_init(&og); MeshCfg mg = m;
+      CHECK(mi_next(&good, 0, &mg, h, true, &og, NULL, &ch) && ch.step == MI_QUAL_WHOLE && !ch.layersOnly, "a clean mesh: quality next (step %d)", ch.step);
+      mo_free(&og); }
 
     /* the mini intake (t_mesh_improve): 5 mm cells (not even), 10 layers 300 % of the base at 1.2. As written: outer share
        1.2^9 x 0.2 / (1.2^10 - 1) = 0.1988, outer 3 x 0.1988 = 0.596 (no clamp), first 3 x 0.2 / 5.1917 = 0.1156 cell
@@ -100,7 +113,7 @@ int main(int argc, char **argv)
     NEAR(h3, 0.005, 1e-9, "mini intake wall cell");
     double first0 = mesher_layer_rel(&m3, NULL) * 0.2 / (pow(1.2, 10) - 1);
     NEAR(first0, 0.1156, 0.002, "mini intake first layer, cells");
-    CHECK(mi_next(&bad, 0, &m3, h3, false, &ov, &ch) && ch.step == MI_STACK_1, "mini intake: stack to one cell");
+    CHECK(mi_next(&bad, 0, &m3, h3, false, &ov, NULL, &ch) && ch.step == MI_STACK_1, "mini intake: stack to one cell");
     CHECK(m3.layers == 5 && fabs(m3.stretch - 1.27) < 1e-6, "5 layers growing by 1.27: %d, %g", m3.layers, m3.stretch);
     double out3; double T3 = mesher_layer_rel(&m3, &out3);
     NEAR(T3, 0.986, 0.003, "as written: the stack");
@@ -117,19 +130,106 @@ int main(int argc, char **argv)
     CHECK(bad.severe, "4 layers: severe (cells inside out)");
     CHECK(mi_cmp(&one, &bad) < 0, "one layer beats four");
     MeshCfg m5 = m4;                                       /* one layer of 0.5787 */
-    CHECK(!mi_next(&one, 1u << MI_STACK_1, &m5, h, true, &ov, &ch), "nothing more to try: no layers is not for a skewed face (step %d)", ch.step);
+    /* the intake's one layer with 5 skewed boundary faces: snappy held to checkMesh's skewness first (measured: Mesh OK, the
+       layers kept), the layer stage only */
+    MeshOverrides o1; mo_init(&o1);
+    CHECK(mi_next(&one, 0, &m5, h, true, &o1, NULL, &ch) && ch.step == MI_QUAL_SKEW && ch.layersOnly, "skewed faces: skewness held (step %d)", ch.step);
+    CHECK(mo_get(&o1, "system/meshQualityDict", "maxBoundarySkewness") && !strcmp(mo_get(&o1, "system/meshQualityDict", "maxBoundarySkewness"), "4"), "maxBoundarySkewness 4");
+    CHECK(mi_strict(&o1), "held tighter than OpenFOAM's: strict");
+    /* held already: the stack (no change: 0.58 of a cell), one layer (in 0.5-0.75), no layers (not severe): nothing left */
+    CHECK(!mi_next(&one, 0, &m5, h, true, &o1, NULL, &ch), "nothing more to try: no layers is not for a skewed face (step %d)", ch.step);
+    /* the same pass passing checkMesh with snappy's 2 illegal faces against its own tighter limits: clean, and a quality round
+       lowers maxNonOrtho: 5 under 65 = 60, or 2 under the worst 64.7 = 62: 60 */
+    MeshPass q = one; q.meshOk = true; q.failed = 0; q.skew = 3.69; q.layerIllegal = 0; q.strict = true;
+    CHECK(mi_clean(&q), "clean: checkMesh OK, no defects, nothing over 70°");
+    { MeshPass q70 = q; q70.nonOrtho = 72.4; CHECK(!mi_clean(&q70), "a face over 70°: not clean"); }
+    MeshCfg m6 = m5;
+    CHECK(mi_next(&q, 0, &m6, h, true, &o1, NULL, &ch) && ch.step == MI_QUAL_NONORTHO && ch.layersOnly, "quality: non-orthogonality (step %d)", ch.step);
+    CHECK(!strcmp(mo_get(&o1, "system/meshQualityDict", "maxNonOrtho"), "60"), "maxNonOrtho 60: %s", mo_get(&o1, "system/meshQualityDict", "maxNonOrtho"));
+    /* again from the result (worst 56.4): min(60 - 5, 56.4 - 2) = 54 */
+    MeshPass q2 = q; q2.nonOrtho = 56.4;
+    CHECK(mi_next(&q2, 0, &m6, h, true, &o1, NULL, &ch) && ch.step == MI_QUAL_NONORTHO && !strcmp(mo_get(&o1, "system/meshQualityDict", "maxNonOrtho"), "54"),
+          "again: 54 (%s)", mo_get(&o1, "system/meshQualityDict", "maxNonOrtho"));
+    /* the layer stage's change spent: the whole mesh */
+    CHECK(mi_next(&q2, 1u << MI_QUAL_NONORTHO, &m6, h, true, &o1, NULL, &ch) && ch.step == MI_QUAL_WHOLE && !ch.layersOnly, "then the whole mesh (step %d)", ch.step);
+    CHECK(mi_next(&q2, 1u << MI_QUAL_NONORTHO | 1u << MI_QUAL_WHOLE, &m6, h, true, &o1, NULL, &ch) && ch.step == MI_SNAP_ITERS, "then more snapping (step %d)", ch.step);
+    /* down to 45 and no further */
+    mo_set(&o1, "system/meshQualityDict", "maxNonOrtho", "45");
+    /* 45 (its floor) and snapping already more: smoother transitions, 1.2 to 1.1 (3 to 5 cells between levels), then 1.07 */
+    m6.volGrowth = 1.2;
+    CHECK(mi_next(&q2, 0, &m6, h, true, &o1, NULL, &ch) && ch.step == MI_SMOOTH && fabs(m6.volGrowth - 1.1) < 1e-12 && !ch.layersOnly && strstr(ch.what, "5 cells"),
+          "smoother transitions: %s", ch.what);
+    CHECK(mi_next(&q2, 0, &m6, h, true, &o1, NULL, &ch) && ch.step == MI_SMOOTH && fabs(m6.volGrowth - 1.07) < 1e-12, "then 1.07");
+    CHECK(!mi_next(&q2, 0, &m6, h, true, &o1, NULL, &ch), "then nothing left (step %d)", ch.step);
+    /* quality passes compared: non-orthogonality 1° apart, coverage first when layers are lost */
+    MeshPass qa = q2, qb = q;
+    CHECK(mi_cmp(&qa, &qb) < 0, "56.4° beats 64.7°");
+    qa.layersGrown = 0.8;
+    CHECK(mi_cmp(&qa, &qb) > 0, "but not when 20 %% of the layers went");
+    mo_free(&o1);
     MeshPass nol = good; nol.layersAsked = nol.layersGrown = 0; nol.layerIllegal = -1;
     CHECK(mi_cmp(&one, &bad) < 0 && mi_cmp(&nol, &one) < 0, "a clean mesh still beats a flagged one");
     free(sk);
 
     /* the snap stage at fault: more snapping (overrides), then finer minimum cells */
     MeshPass sb = bad; sb.snapIllegal = 12;
+    mo_free(&ov); mo_init(&ov);
     MeshCfg m2; memset(&m2, 0, sizeof m2); m2.mesher = MESHER_SNAPPY; m2.base = 0.0025; m2.targetPct = 100; m2.minPct = 25;
-    CHECK(mi_next(&sb, 0, &m2, h, false, &ov, &ch) && ch.step == MI_SNAP_ITERS && !ch.layersOnly, "snap: more iterations");
+    CHECK(mi_next(&sb, 0, &m2, h, false, &ov, NULL, &ch) && ch.step == MI_SNAP_ITERS && !ch.layersOnly, "snap: more iterations");
     CHECK(mo_get(&ov, "system/snappyHexMeshDict", "snapControls/nSolveIter") && !strcmp(mo_get(&ov, "system/snappyHexMeshDict", "snapControls/nSolveIter"), "100"),
           "nSolveIter override");
-    CHECK(mi_next(&sb, 1u << MI_SNAP_ITERS, &m2, h, false, &ov, &ch) && ch.step == MI_SNAP_FINER && fabs(m2.minPct - 12.5) < 1e-9, "snap: finer minimum");
+    CHECK(mi_next(&sb, 1u << MI_SNAP_ITERS, &m2, h, false, &ov, NULL, &ch) && ch.step == MI_SNAP_FINER && fabs(m2.minPct - 12.5) < 1e-9, "snap: finer minimum");
     mo_free(&ov);
+
+    /* the intake's 5 skewed faces (checkMesh's skewFaces, by foamToVTK): their centres, in 2 groups 4 wall cells apart or
+       more? Faces at y 0.142, 0.1346, 0.1302 (z 0.018-0.033), 0.1351 (z 0.059), 0.178: 0.625 mm cells, link 2.5 mm: 5 alone.
+       (skewFaces.vtk: the file's first 18 points as foamToVTK wrote them; the fifth face's last two corners filled in near
+       its others, the copy having been cut) */
+    char *vt = rd(dir, "skewFaces.vtk");
+    MiFlagged fl; memset(&fl, 0, sizeof fl);
+    CHECK(mi_flagged_add(&fl, vt) && fl.n == 5, "5 flagged faces read (%d)", fl.n);
+    NEAR(fl.pt[0][1], 0.142391, 2e-4, "first face's centre y");
+    MiCluster cl[8];
+    int nc = mi_clusters(&fl, 4 * 0.000625, cl, 8);
+    CHECK(nc == 5, "5 groups 2.5 mm apart (%d)", nc);
+    /* 20 mm: the first three (10.6 and 9.2 mm apart) together; the fourth 26 mm from them, the fifth 43 mm: alone */
+    nc = mi_clusters(&fl, 0.02, cl, 8);
+    CHECK(nc == 3 && cl[0].n == 3 && cl[1].n == 1 && cl[2].n == 1, "at 20 mm: 3 + 1 + 1 (%d: %d)", nc, nc ? cl[0].n : 0);
+    CHECK(!mi_flagged_add(&fl, "not a vtk file"), "other text refused");
+    /* refinement there: a failing pass (5 skewed faces) whose skewness is held already and has no layers to change */
+    MeshCfg mr = m5; mr.prism = false; mr.nZones = 6;
+    MeshOverrides orf; mo_init(&orf); mo_set(&orf, "system/meshQualityDict", "maxBoundarySkewness", "4");
+    MeshPass sk1 = one; sk1.layerIllegal = -1;             /* no layer stage: the snap stage's mesh */
+    CHECK(mi_next(&sk1, 1u << MI_SNAP_ITERS, &mr, h, true, &orf, &fl, &ch) && ch.step == MI_REFINE && !ch.layersOnly, "refine (step %d)", ch.step);
+    CHECK(mr.nZones == 8 && mr.zone[6].improve && mr.zone[6].kind == ZONE_SPHERE, "2 zones in the 2 free (%d)", mr.nZones);
+    NEAR(mr.zone[6].sizePct * mr.base / 100, 0.0003125, 1e-9, "half the wall cell");
+    CHECK(mr.zone[6].r >= 3 * h - 1e-12, "at least 3 cells across (%g)", mr.zone[6].r);
+    /* again: the zones holding the faces a level finer, then one more, then no more (2 under the wall cell) */
+    CHECK(mi_next(&sk1, 1u << MI_SNAP_ITERS, &mr, h, true, &orf, &fl, &ch) && ch.step == MI_REFINE && mr.nZones == 8, "again: deeper");
+    NEAR(mr.zone[6].sizePct * mr.base / 100, 0.00015625, 1e-9, "a quarter of the wall cell");
+    CHECK(!mi_next(&sk1, 1u << MI_SNAP_ITERS | 1u << MI_SNAP_FINER | 1u << MI_QUAL_WHOLE | 1u << MI_SMOOTH, &mr, h, true, &orf, &fl, &ch), "no deeper than 2 levels (step %d)", ch.step);
+    mo_free(&orf); mi_flagged_free(&fl); free(vt);
+
+    /* Ask Claude: an answer as the CLI gives it (--output-format json, structured_output), each change checked */
+    char *aj = rd(dir, "agent_reply.json");
+    MaReply ar;
+    MeshCfg ma = m5; ma.nZones = 0;
+    CHECK(ma_parse(aj, &ma, &ar) && ar.n == 8, "8 changes read (%d: %s)", ar.n, ar.err);
+    NEAR(ar.cost, 0.4812, 1e-9, "the cost");
+    CHECK(ar.ch[0].ok && ar.ch[1].ok && ar.ch[2].ok && !strcmp(ar.ch[2].value, "1.15"), "the good ones (a number value too)");
+    CHECK(!ar.ch[3].ok && !ar.ch[4].ok && !ar.ch[5].ok && !ar.ch[6].ok, "controlDict, an unlisted key, out of range, a ';' refused: %s / %s / %s / %s",
+          ar.ch[3].err, ar.ch[4].err, ar.ch[5].err, ar.ch[6].err);
+    CHECK(ar.ch[7].ok && ar.nOk == 4, "the zone (%d ok)", ar.nOk);
+    CHECK(!ar.layersOnly, "a zone: not layers only");
+    MeshOverrides oa; mo_init(&oa); char aw[600];
+    CHECK(ma_apply(&ar, &ma, &oa, aw, sizeof aw) == 4 && ma.layers == 3 && fabs(ma.stretch - 1.15) < 1e-12 && ma.nZones == 1 && ma.zone[0].improve,
+          "applied: %s", aw);
+    CHECK(!strcmp(mo_get(&oa, "system/meshQualityDict", "maxBoundarySkewness"), "4"), "the override");
+    mo_free(&oa);
+    CHECK(!ma_parse("{\"is_error\":true,\"result\":\"Not logged in\"}", &ma, &ar) && strstr(ar.err, "Not logged in"), "an error said: %s", ar.err);
+    CHECK(!ma_parse("not json", &ma, &ar), "not json refused");
+    free(aj);
+    { Str b; str_init(&b); ma_brief(&b, &m5, h, "1. The mesh on disk: 5 failed checks\n"); CHECK(strstr(b.s, "prism_layers") && strstr(b.s, "5 failed"), "the brief"); str_free(&b); }
 
     free(snap); free(l4); free(l1); free(ck);
     if (fails) { printf("%d failed\n", fails); return 1; }

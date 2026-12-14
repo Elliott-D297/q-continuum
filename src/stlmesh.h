@@ -92,6 +92,7 @@ typedef struct {
     double a[3], b[3];      /* box: min, max; sphere: centre; cylinder: the two end centres */
     double r;               /* sphere and cylinder radius                */
     double sizePct;         /* target size there, % of base              */
+    bool   improve;         /* added by Improve the mesh where checkMesh flagged faces ("improve" after it in mesher.ini) */
 } MeshZone;
 
 typedef struct {

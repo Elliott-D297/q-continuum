@@ -29,23 +29,33 @@ typedef struct {
     double nonOrtho, skew;  /* checkMesh's worst (NAN: not printed)                                   */
     bool   severe;          /* cells inside out, open cells, or faces near 90° non-orthogonal: not runnable as it is.
                                Otherwise checkMesh's failures (a few skewed faces) are worth improving, not losing the layers over */
+    bool   strict;          /* meshed with snappy's quality limits held tighter than OpenFOAM's (mi_strict); shown only */
 } MeshPass;
+
+/* the overrides hold snappy's quality limits tighter than OpenFOAM's defaults (maxNonOrtho 65, maxInternalSkewness 4,
+   maxBoundarySkewness 20) */
+bool mi_strict(const MeshOverrides *ov);
 
 /* snappyHexMesh's last "Finished meshing with N illegal faces" (0 for "without any errors"); -1 when neither is there */
 long mi_illegal(const char *log);
+/* snappy's illegal faces that are defects: its last final check's counts but non-orthogonality and skewness (those are
+   judged by checkMesh's numbers, alike for every pass; snappy's own count of them follows its limits, which Improve
+   tightens). The total when there is no breakdown; -1 when the log has no final check */
+long mi_defects(const char *log);
 /* the layer stage's table (patch, faces, target, mesh): the faces-weighted layers asked for and grown; false: no table */
 bool mi_layer_cover(const char *log, double *asked, double *grown);
 /* a pass from its logs' texts (any may be NULL: not run) */
 void mi_read(const char *snapLog, const char *layerLog, const char *checkLog, MeshPass *p);
-/* checkMesh passes and snappy left no illegal faces */
+/* checkMesh passes, snappy left no defects (mi_defects) and no face is over 70° non-orthogonal (checkMesh's severe ones) */
 bool mi_clean(const MeshPass *p);
-/* <0: a is the better mesh. Severe first (inside-out cells), then failed checks, illegal faces, the layers grown, the
-   worst non-orthogonality */
+/* <0: a is the better mesh. Severe first (inside-out cells), then cells inside out, failed checks, illegal faces; then,
+   alike so far, quality: losing layers (coverage down by more than 5 % of those asked), the worst non-orthogonality (1°
+   apart), the worst skewness (0.2 apart), the coverage */
 int  mi_cmp(const MeshPass *a, const MeshPass *b);
 /* one line about a pass: "Mesh OK, 2.0 M cells, 1.0 of 1 layers" / "5 failed checks, 40 cells inside out, ..." */
 void mi_summary(const MeshPass *p, char *out, int cap);
 
-/* the changes, tried in this order within their stage, each once */
+/* the changes. The ladder picks them in an order that depends on what is wrong with the best pass (mi_next) */
 enum { MI_STACK_1 = 0,      /* the layer stack held to one wall cell, the first layer kept (fewer layers)        */
        MI_STACK_06,         /* to 0.75 of the cell (the intake: 4 layers 1.0 cell thick left 1 illegal face, 0.8 none) */
        MI_ONE_LAYER,        /* one layer, 0.5 to 0.75 of the cell (the intake: 0.58, 0.74 clean; 0.3 40 illegal)  */
@@ -53,8 +63,19 @@ enum { MI_STACK_1 = 0,      /* the layer stack held to one wall cell, the first 
                                skewed faces; losing the layers for that is no gain)                                */
        MI_SNAP_ITERS,       /* snapping: more iterations (snapControls nSolveIter 100, nRelaxIter 8, nFeatureSnapIter 15) */
        MI_SNAP_FINER,       /* the surface's minimum cells half the size                                         */
+       MI_QUAL_SKEW,        /* snappy's skewness limits held to checkMesh's 4 (boundary faces: OpenFOAM's 20). The intake:
+                               5 boundary faces 8.96 from the layer stage gone, layers kept (MESH_SETUP_PLAN.md)    */
+       MI_QUAL_NONORTHO,    /* snappy's maxNonOrtho lower (5° under the limit or 2° under the worst face, to 45°), layer
+                               stage only. The intake: 55 took the worst from 64.7° to the snapped mesh's 56.4°      */
+       MI_QUAL_WHOLE,       /* the same limit through the snap stage too (the whole mesh)                           */
+       MI_REFINE,           /* sphere zones one level finer where checkMesh flagged faces (its face sets, located by
+                               foamToVTK after checkMesh); again: one more level there, at most 2 under the wall cell */
+       MI_SMOOTH,           /* smoother refinement transitions: volume growth 1.2 to 1.1 to 1.07 (nCellsBetweenLevels 3,
+                               5, 7), the whole mesh                                                                */
        MI__STEPS };
 extern const char *const MI_STEP_NAME[MI__STEPS];
+/* a change that may go further each time it helps (else: used once) */
+bool mi_repeatable(int step);
 
 typedef struct {
     int  step;              /* MI_*                                                                  */
@@ -62,9 +83,23 @@ typedef struct {
     char what[300];         /* what changed, in words, for the pass table                            */
 } MiChange;
 
-/* the next change after pass p on settings m (changed in place; snapping overrides set in ov). h: the layered walls'
-   surface cell as written (mesher_layer_cell), even: the layered walls' surface cells are one size as written (kept so,
-   so the snapped mesh still fits a layers-only pass). tried: MI_* bits already used. false: nothing left to try */
-bool mi_next(const MeshPass *p, unsigned tried, MeshCfg *m, double h, bool even, MeshOverrides *ov, MiChange *out);
+#define MI_FLAGGED_DIR "mesher/improve/flagged"   /* foamToVTK's output of checkMesh's face sets, after each Generate */
+
+/* the faces checkMesh flagged (their centres), from its face sets written by foamToVTK as legacy ASCII VTK */
+typedef struct { double (*pt)[3]; int n, cap; } MiFlagged;
+/* the polygons' centres in one such file added to f (grown as needed); false: not a legacy ASCII POLYDATA file */
+bool mi_flagged_add(MiFlagged *f, const char *vtkText);
+void mi_flagged_free(MiFlagged *f);
+/* the flagged faces in groups: faces nearer than link to one of the group's join it. Largest first; their centre and the
+   distance to the farthest face */
+typedef struct { double c[3]; double r; int n; } MiCluster;
+int  mi_clusters(const MiFlagged *f, double link, MiCluster *out, int cap);
+
+/* the next change from the best pass so far, made on its settings m (changed in place) and overrides ov (changed in place:
+   save them). h: the layered walls' surface cell as written (mesher_layer_cell); even: the layered walls' surface cells
+   are one size as written (kept so, so the snapped mesh still fits a layers-only pass). spent: MI_* bits not to use again.
+   fl: the faces the best pass's checkMesh flagged (NULL or none: no refinement there).
+   A failing best: changes against what fails; a passing one: changes for quality. false: nothing left to try */
+bool mi_next(const MeshPass *best, unsigned spent, MeshCfg *m, double h, bool even, MeshOverrides *ov, const MiFlagged *fl, MiChange *out);
 
 #endif

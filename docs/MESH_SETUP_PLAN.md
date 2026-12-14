@@ -92,3 +92,10 @@ intake for the first time. Fix what is small and clear; list the rest here for t
 ## Progress log
 
 - 2026-12-14: plan written; round-3 measurements above (`lx/run_v2.sh` in the scratchpad).
+- 2026-12-14: M1 (quality-limit steps), M2 (rounds, the record, every change from the best), M3 (refinement at flagged
+  faces), M4 (smoother transitions: volume growth 1.1, 1.07) and M8 (Ask Claude) implemented. On a copy of the user's
+  intake: round 1 Mesh OK in one 40 s pass (skewness held), rounds 2 and 3 took the worst non-orthogonality from 64.6°
+  to 55.0° with the layers kept (table in docs/CALCULATORS.md). Fixed on the way:
+  - a put-back left `mesher/written` (the record of what Generate wrote) behind, so the next Generate took the put-back
+    dictionaries for hand edits ("Kept 1 hand edit ... maxNonOrtho"): it is now kept and put back with the best;
+  - the closing words are now saved with the record.

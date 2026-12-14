@@ -76,6 +76,8 @@ int         mo_count(const MeshOverrides *o, unsigned activeMask);   /* how many
 /* the user's values onto one dictionary's text (in place): false with err when a value can't be put (the text is
    then as far as it got) */
 bool        mo_apply(const MeshOverrides *o, const char *file, Str *text, char *err, int cap);
+/* the table's entry for a keyword (patterns with %s / @ matched), NULL: not in the table */
+const MeshOpt *mo_find(const char *file, const char *path);
 /* a value fit for the keyword? (err: why not) */
 bool        mo_check(const MeshOpt *op, const char *value, char *err, int cap);
 /* a value for any keyword: balanced brackets and quotes, no ';' outside braces */

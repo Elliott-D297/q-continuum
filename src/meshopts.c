@@ -555,6 +555,8 @@ static const MeshOpt *opt_for(const char *file, const char *path)
     return NULL;
 }
 
+const MeshOpt *mo_find(const char *file, const char *path) { return opt_for(file, path); }
+
 /* which mask a file belongs to, for values outside the table */
 static unsigned file_mask(const char *file)
 {

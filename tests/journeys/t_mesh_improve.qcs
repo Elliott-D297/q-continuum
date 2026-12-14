@@ -49,7 +49,7 @@ screenshot $OUT/4_done.png
 shell cp log.checkMesh $OUT/check.final; grep -E "^(prism|improve)" mesher/mesher.ini > $OUT/ini.final; ls mesher/improve/best > $OUT/best.ls 2>&1
 assert log log.checkMesh Mesh OK.
 assert log log.snappyLayers Finished meshing without any errors
-note the first pass left illegal faces; the kept best is the last pass (the clean one)
-assert text illegal faces
+note Generate's mesh had faces over 70° (checkMesh's severe ones); the kept best is the last pass (the clean one)
+assert text faces over 70
 assert text (best)
 assert file mesher/improve/best/polyMesh/owner

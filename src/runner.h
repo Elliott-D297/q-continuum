@@ -12,8 +12,13 @@
 #define MAX_SERIES 64             /* multi-region: one series per field and region, e.g. "h (topAir)" */
 typedef struct {
     char   name[200];            /* "h (topAir)": field and region */
-    float *t, *v;                /* time, initial residual */
+    float *t, *v;                /* time, value shown: a residual series shows vi or vf (logmon_show_final) */
+    float *vi, *vf;              /* residuals: the step's first initial residual, and the final residual of its last solve
+                                    (the converged one: the last outer corrector, pFinal)                               */
     int    n, cap;
+    bool   resid, showFinal;     /* a residual series (has vf); v points at vf                                          */
+    bool   hasPend; float pendF; /* this step's latest final residual: into vf when the step ends (no half-step point) */
+    float *ta, *va; int na, capa;/* every solve in order: (solve number, initial residual), (solve number + 0.5, final residual) */
     bool   hidden;
     int    stepTag;              /* step count when the last point was pushed (per-step maxima) */
 } Series;
@@ -39,6 +44,7 @@ typedef struct {
     double time, startTimeSeen, execTime, clockTime, deltaT;
     double contLocal;            /* the last "time step continuity errors : sum local" */
     int    steps;
+    long   solveNo;              /* solves so far (all fields): the x of the 'All' residual chart */
     bool   seenThisStep[MAX_SERIES];
     bool   ended, fatal, fatalDone, converged, meshOk, meshFailed;
     int    warnings, errors;
@@ -73,6 +79,7 @@ int     logset_primary(const LogSet *s, const char *app); /* the log with residu
 int     logset_find(const LogSet *s, const char *name);
 void    logset_restart(LogSet *s, const char *name);      /* a job is about to rewrite this log */
 void    logmon_reset(LogMon *m);
+void    logmon_show_final(LogMon *m, bool fin);          /* residual series show their final (true) or initial residuals */
 void    logmon_feed(LogMon *m, const char *buf, int n);     /* parse log text directly (tests, fuzzing) */
 const char *logmon_line(const LogMon *m, int i, int *len);
 /* for the other programs' parsers (program.c): a new time step / increment at t; a value of a series for this step

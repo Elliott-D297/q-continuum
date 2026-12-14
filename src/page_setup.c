@@ -409,8 +409,40 @@ const SimSetup *setup_current(Case *c)
 }
 
 /* ============================================================================ the walls' y+ after a run (plan step 5) */
+/* a case set up by hand (no simulation.ini): the wall treatment is whatever its nut wall conditions are, not the setup's
+   defaults (which read as wall functions, so a resolved y+ ~ 1 mesh was told to "change the walls") */
+static int yplus_advice_by_hand(Case *c, double avg, char *out, size_t cap)
+{
+    int fn = 0, res = 0, any = 0;
+    for (int i = 0; i < c->nPatches; i++) {
+        if (strcmp(c->patches[i].type, "wall")) continue;
+        char t[96]; bc_type_on(c, "nut", i, t, sizeof t);
+        if (!t[0]) continue;
+        if (strstr(t, "Spalding")) any++;                                   /* y+-insensitive: fine anywhere */
+        else if (strstr(t, "LowRe") || !strcmp(t, "fixedValue") || !strcmp(t, "calculated")) res++;
+        else if (strstr(t, "WallFunction")) fn++;
+    }
+    if (!fn && !res && !any) return -1;                                     /* laminar or no nut: nothing to say */
+    if (fn == 0 && res == 0) { pl_fmt_ui(out, cap, "Walls' y+ averages %.3g: Spalding wall functions work at any y+.", avg); return 0; }
+    if (fn == 0) {                                                          /* resolved walls */
+        if (avg <= 5) { pl_fmt_ui(out, cap, "Walls' y+ averages %.3g: resolved walls (low-Re conditions in 0/nut) want y+ about 1, and have it.", avg); return 0; }
+        pl_fmt_ui(out, cap, "Walls' y+ averages %.3g: too coarse for the resolved (low-Re) walls in 0/nut, which want y+ about 1. "
+                  "Make the first cell about %.2g times thinner.", avg, avg);
+        return 1;
+    }
+    if (avg >= 30 && avg <= 300) { pl_fmt_ui(out, cap, "Walls' y+ averages %.3g: in the log layer (30 to 300), as the wall functions in 0/nut want.", avg); return 0; }
+    pl_fmt_ui(out, cap, "Walls' y+ averages %.3g: the wall functions in 0/nut want 30 to 300. %s", avg,
+              avg < 30 ? "Use low-Re walls (nutLowReWallFunction, k fixed at 0) or a y+-insensitive nutUSpaldingWallFunction, or make the first cell thicker."
+                       : "Make the first cell thinner.");
+    return 1;
+}
+
 int setup_yplus_advice(Case *c, double avg, double max, char *out, size_t cap)
 {
+    {
+        char ini[PL_PATH]; sim_ini_path(c->s.path, ini, sizeof ini);
+        if (!pl_is_file(ini)) { out[0] = 0; return avg > 0 ? yplus_advice_by_hand(c, avg, out, cap) : -1; }
+    }
     su_sync(c);
     out[0] = 0;
     if (SU.s.turb == TURB_LAMINAR || !(avg > 0)) return -1;

@@ -30,6 +30,8 @@
 #include "femesh.h"
 #include "festudy.h"
 #include "vizcolor.h"
+#include "xsection.h"   /* fr_points: a moving mesh's points */
+static double *mvBase; static int mvTi; static char mvFrom[80];   /* moving mesh (foam_move) */
 
 /* ================================================================ the scene */
 enum { DK_BOUNDARY = 0, DK_SECTION, DK_ISO, DK_THRESHOLD, DK_STREAM, DK_VECTOR, DK_LIC, DK_VOLUME, DK_LINE, DK__N };
@@ -404,6 +406,7 @@ static void poll_load(void)
     V.mOk = V.m.ok;
     free(V.fmap); V.fmap = V.fmapNew; V.fmapN = V.fmapNewN; V.fmapNew = NULL;
     free(V.base); V.base = NULL; V.defApplied = 0; V.defFrame = -1;
+    free(mvBase); mvBase = NULL; mvTi = -2; mvFrom[0] = 0;   /* moving mesh: points of constant/ again */
     if (V.mOk && V.fe && (V.base = malloc(sizeof(double) * 3 * (size_t)(V.m.nPoints + 1)))) memcpy(V.base, V.m.pt, sizeof(double) * 3 * (size_t)V.m.nPoints);
     if (!V.mOk) pl_strlcpy(V.mErr, V.m.err, sizeof V.mErr);
     cache_clear();
@@ -2087,6 +2090,70 @@ static bool fe_waving(void)                                  /* a mode or a shak
     const CcxFrame *f = &V.fx.f[V.frame[V.ti]];
     return f->type == 2 || (f->type == 4 && f->value != 0) || (f->type == 1 && V.an == AN_HARMONIC);
 }
+/* A moving-mesh run (dynamic mesh, engine) writes <time>/polyMesh/points: the view shows each time on its own
+   points. A time without them uses the last earlier time that has them, else constant/ (as OpenFOAM does). */
+static double *mvBase = NULL; static int mvTi = -2; static char mvFrom[80] = "";
+/* a running (decomposed) case's moving points: each processorN/<time>/polyMesh/points scattered through its
+   constant/polyMesh/pointProcAddressing into the whole mesh's order; NULL when any piece is missing */
+static double *proc_points(const char *time)
+{
+    double *all = malloc(sizeof(double) * 3 * (size_t)(V.m.nPoints + 1));
+    if (!all) return NULL;
+    for (long i = 0; i < 3 * V.m.nPoints; i++) all[i] = V.m.pt[i];
+    for (int k = 0;; k++) {
+        char rel[PL_PATH], p[PL_PATH];
+        snprintf(rel, sizeof rel, "processor%d/constant/polyMesh/pointProcAddressing", k); pl_join(p, sizeof p, V.path, rel);
+        if (!pl_exists(p)) { if (k == 0) { free(all); return NULL; } break; }
+        long na = 0, np = 0; long *map = fr_labels(p, &na);
+        snprintf(rel, sizeof rel, "processor%d/%s/polyMesh/points", k, time); pl_join(p, sizeof p, V.path, rel);
+        double *pt = map ? fr_points(p, &np) : NULL;
+        bool ok = map && pt && np == na;
+        for (long i = 0; ok && i < np; i++) {
+            if (map[i] < 0 || map[i] >= V.m.nPoints) { ok = false; break; }
+            memcpy(&all[3 * map[i]], &pt[3 * i], sizeof(double) * 3);
+        }
+        free(map); free(pt);
+        if (!ok) { free(all); return NULL; }
+    }
+    return all;
+}
+
+static void foam_move(void)
+{
+    if (V.fe || !V.mOk || V.ti < 0 || V.ti >= V.nTimes || V.ti == mvTi) return;
+    char p[PL_PATH], from[80] = "";                           /* "R<time>" from the case, "P<time>" from its processors */
+    for (int k = V.ti; k >= 0 && !from[0]; k--) {
+        char rel[PL_PATH];
+        snprintf(rel, sizeof rel, "%s%s/polyMesh/points", V.timeProc[k] ? "processor0/" : "", V.times[k]);
+        pl_join(p, sizeof p, V.path, rel);
+        if (pl_is_file(p)) snprintf(from, sizeof from, "%c%s", V.timeProc[k] ? 'P' : 'R', V.times[k]);
+    }
+    mvTi = V.ti;
+    if (!strcmp(from, mvFrom)) return;                        /* same points as now */
+    double *pt = NULL;
+    if (from[0]) {
+        if (!mvBase && (mvBase = malloc(sizeof(double) * 3 * (size_t)(V.m.nPoints + 1))))
+            memcpy(mvBase, V.m.pt, sizeof(double) * 3 * (size_t)V.m.nPoints);
+        if (from[0] == 'P') {
+            if (mvBase) { memcpy(V.m.pt, mvBase, sizeof(double) * 3 * (size_t)V.m.nPoints); }   /* gaps keep constant/'s */
+            pt = proc_points(from + 1);
+        } else {
+            long n = 0;
+            char rel[PL_PATH]; snprintf(rel, sizeof rel, "%s/polyMesh/points", from + 1); pl_join(p, sizeof p, V.path, rel);
+            pt = fr_points(p, &n);
+            if (pt && n != V.m.nPoints) { free(pt); pt = NULL; }   /* topology changed: can't use them */
+        }
+        if (!pt) return;
+    } else if (!mvBase) return;                               /* never moved: nothing to put back */
+    worker_wait();
+    vz_mesh_move(&V.m, pt ? pt : mvBase);
+    free(pt);
+    pl_strlcpy(mvFrom, from, sizeof mvFrom);
+    V.probeOk = false;
+    for (int i = 0; i < V.nd; i++) V.d[i].dirty = true;
+    redraw_all();
+}
+
 static void fe_deform(void)
 {
     if (!V.fe || !V.mOk || !V.base || V.ti < 0) return;
@@ -2448,6 +2515,7 @@ float viz_page(Case *c, float x, float y, float w, float h)
         return ch + 10;
     }
     fe_deform();                                               /* a part's deformed shape, and its animation (B6) */
+    foam_move();                                               /* a moving mesh: this time's points */
     if (V.fe && V.anim && !V.rec) {
         bool busy = !worker_idle(); for (int i = 0; i < V.nd && !busy; i++) if (V.d[i].vis && V.d[i].dirty) busy = true;
         if (!busy) V.animPh = fmod(V.animPh + 2 * M_PI / 16, 2 * M_PI);

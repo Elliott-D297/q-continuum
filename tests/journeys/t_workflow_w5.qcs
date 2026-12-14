@@ -26,7 +26,7 @@ wait 30
 assert text Ran all 50 iterations without converging
 assert text The residuals never met their targets
 assert text inFlow
-assert text Flow rate (out is +)
+assert text Volume flow rate (out is +)
 assert text Walls: y+
 assert text Mass balance
 assert text Not converged: check them

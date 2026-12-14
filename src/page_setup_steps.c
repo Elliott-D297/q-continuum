@@ -459,9 +459,10 @@ static float measurements(Case *c, float x, float y, float w)
             cr = prop_row(ix, &cy, iw, "Boundary", NULL, 34);
             ch |= patch_select(ui_id("patch"), (Rectangle){ cr.x, cr.y, fminf(240, cr.width), 34 }, r->patch, sizeof r->patch);
             cr = prop_row(ix, &cy, iw, "Measure", r->op == SO_MASSAVG ? "Weighted by the flow through each face: the mixed-out value." :
-                                                  r->op == SO_FLOW ? "Out of the domain positive, into it negative." : NULL, 34);
+                                                  r->op == SO_FLOW ? "In m³/s. Out of the domain positive, into it negative." :
+                                                  r->op == SO_MFLOW ? "In kg/s. Out of the domain positive, into it negative." : NULL, 34);
             { int op = r->op; if (ui_select(ui_id("op"), (Rectangle){ cr.x, cr.y, fminf(240, cr.width), 34 }, SURF_OP_NAME, SO__N, &op) && op != r->op) { r->op = op; ch = true; } }
-            if (r->op != SO_FLOW) {
+            if (r->op != SO_FLOW && r->op != SO_MFLOW) {
                 cr = prop_row(ix, &cy, iw, "Field", NULL, 34);
                 ch |= field_select(ui_id("field"), (Rectangle){ cr.x, cr.y, fminf(240, cr.width), 34 }, r);
             }

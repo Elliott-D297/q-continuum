@@ -43,10 +43,10 @@ static const char *const INLET_WORD[IN__N] = { "speed", "vector", "flowRate", "m
 static const char *const WALLT_WORD[WT__N] = { "auto", "wallFunctions", "resolved" };
 static const char *const TI_WORD[TI__N] = { "length", "viscosityRatio", "hydraulicDiameter" };
 const char *const REPORT_NAME[RP__N] = { "Probe points", "Surface", "Pressure drop", "Volume" };
-const char *const SURF_OP_NAME[SO__N] = { "Average", "Mass-weighted average", "Flow rate", "Least", "Greatest" };
+const char *const SURF_OP_NAME[SO__N] = { "Average", "Mass-weighted average", "Volume flow rate", "Mass flow rate", "Least", "Greatest" };
 const char *const VOL_OP_NAME[VO__N] = { "Average", "Least", "Greatest" };
 static const char *const REPORT_WORD[RP__N] = { "probes", "surface", "pressureDrop", "volume" };
-static const char *const SURF_OP_WORD[SO__N] = { "areaAverage", "weightedAreaAverage", "flowRate", "min", "max" };
+static const char *const SURF_OP_WORD[SO__N] = { "areaAverage", "weightedAreaAverage", "flowRate", "massFlowRate", "min", "max" };
 static const char *const VOL_OP_WORD[VO__N] = { "volAverage", "min", "max" };
 const char *const PHASE_NAME[PH__N] = { "Single fluid", "Free surface (water and air)" };
 const char *const PHASEIN_NAME[PI__N] = { "Water", "Air", "Either" };
@@ -925,10 +925,13 @@ int sim_report_fields(const SimSetup *s, const char *out[SIM_MAX_F])
 }
 
 static bool flow_is_mass(const SimSetup *s) { return sim_is_gas(s) || s->energy != EN_OFF; }   /* phi is a mass flux there */
+static bool rep_is_flow(const SimReport *r) { return r->kind == RP_SURFACE && (r->op == SO_FLOW || r->op == SO_MFLOW); }
 
 const char *sim_report_unit(const SimSetup *s, const SimReport *r)
 {
-    if (r->kind == RP_SURFACE && r->op == SO_FLOW) return flow_is_mass(s) ? "kg/s" : "m³/s";
+    (void)s;
+    if (r->kind == RP_SURFACE && r->op == SO_FLOW) return "m³/s";
+    if (r->kind == RP_SURFACE && r->op == SO_MFLOW) return "kg/s";
     if (r->kind == RP_DROP || !strcmp(r->field, "p")) return "Pa";
     if (!strcmp(r->field, "U")) return "m/s";
     if (!strcmp(r->field, "T")) return "K";
@@ -955,7 +958,8 @@ void sim_report_describe(const SimSetup *s, const SimReport *r, char *out, int c
     switch (r->kind) {
     case RP_PROBE: snprintf(out, (size_t)cap, "%s at %d point%s", field_word(r->field, true), r->nPts, r->nPts == 1 ? "" : "s"); break;
     case RP_SURFACE:
-        if (r->op == SO_FLOW) snprintf(out, (size_t)cap, "Flow rate through %s (out positive)", r->patch);
+        if (r->op == SO_FLOW) snprintf(out, (size_t)cap, "Volume flow rate through %s (out positive)", r->patch);
+        else if (r->op == SO_MFLOW) snprintf(out, (size_t)cap, "Mass flow rate through %s (out positive)", r->patch);
         else snprintf(out, (size_t)cap, "%s %s on %s", SURF_OP_NAME[r->op], field_word(r->field, false), r->patch);
         break;
     case RP_DROP: snprintf(out, (size_t)cap, "Pressure drop from %s to %s", r->patch, r->patch2); break;
@@ -1241,7 +1245,7 @@ int sim_check(const SimSetup *s, char *out, int cap)
             if (r->kind == RP_DROP && !strcmp(r->patch, r->patch2)) {
                 AREA(SA_REPORTS); pl_fmt_ui(out + strlen(out), (size_t)cap - strlen(out), "Report %s: a pressure drop needs two different boundaries.\n", r->name);
             }
-            bool fok = r->kind == RP_DROP || (r->kind == RP_SURFACE && r->op == SO_FLOW);
+            bool fok = r->kind == RP_DROP || rep_is_flow(r);
             for (int j = 0; j < nrf && !fok; j++) if (!strcmp(rf[j], r->field)) fok = true;
             if (!fok) { AREA(SA_REPORTS); pl_fmt_ui(out + strlen(out), (size_t)cap - strlen(out), "Report %s: this setup doesn't solve %s.\n", r->name, r->field); }
             if (r->kind == RP_PROBE && r->nPts < 1) { AREA(SA_REPORTS); pl_fmt_ui(out + strlen(out), (size_t)cap - strlen(out), "Report %s: no points to probe.\n", r->name); }
@@ -2200,7 +2204,7 @@ bool sim_write(const char *casePath, const SimSetup *s, char *err, int cap)
     for (int i = 0; i < s->nR; i++) {
         const SimReport *r = &s->r[i];
         if (r->kind == RP_DROP || !strcmp(r->field, "p")) needPa |= !strcmp(sim_report_of(s, "p"), "pPa");
-        if (!strcmp(r->field, "U") && !(r->kind == RP_SURFACE && r->op == SO_FLOW)) needMag = true;
+        if (!strcmp(r->field, "U") && !rep_is_flow(r)) needMag = true;
     }
     if (needMag)
         str_cat(&o, "\n    // the speed |U|, for the reports (and written with the results)\n    magU\n    {\n        type            mag;\n"
@@ -2221,10 +2225,22 @@ bool sim_write(const char *casePath, const SimSetup *s, char *err, int cap)
             for (int k = 0; k < r->nPts; k++) str_catf(&o, "            (%.8g %.8g %.8g)\n", r->pts[k][0], r->pts[k][1], r->pts[k][2]);
             str_catf(&o, "        );\n%s", every);
         } else if (r->kind == RP_SURFACE) {
-            static const char *const OPW[SO__N] = { "areaAverage", "weightedAreaAverage", "sum", "min", "max" };
+            static const char *const OPW[SO__N] = { "areaAverage", "weightedAreaAverage", "sum", "sum", "min", "max" };
+            const char *op = OPW[r->op], *fl = fo;
+            char extra[96] = "";
+            if (r->op == SO_MASSAVG) pl_strlcpy(extra, "        weightField     phi;\n", sizeof extra);
+            if (r->op == SO_FLOW) {
+                /* the volume flow rate: phi itself where it is a volume flux; with a gas or heat phi is the mass flux, so U·Sf */
+                if (flow_is_mass(s)) { op = "areaNormalIntegrate"; fl = "U"; } else fl = "phi";
+            } else if (r->op == SO_MFLOW) {
+                /* the mass flow rate: phi where it is the mass flux, interFoam's rhoPhi, else the volume flux times the density */
+                if (flow_is_mass(s)) fl = "phi";
+                else if (sim_is_vof(s)) fl = "rhoPhi";
+                else { fl = "phi"; snprintf(extra, sizeof extra, "        scaleFactor     %.8g;   // the density, kg/m³\n", s->rho); }
+            }
             str_catf(&o, "        type            surfaceFieldValue;\n        libs            (fieldFunctionObjects);\n        regionType      patch;\n"
                          "        name            %s;\n        operation       %s;\n        fields          (%s);\n%s        writeFields     false;\n%s",
-                     r->patch, OPW[r->op], r->op == SO_FLOW ? "phi" : fo, r->op == SO_MASSAVG ? "        weightField     phi;\n" : "", every);
+                     r->patch, op, fl, extra, every);
         } else if (r->kind == RP_DROP) {
             const char *pf = sim_report_of(s, "p");
             str_catf(&o, "        type            multiFieldValue;\n        libs            (fieldFunctionObjects);\n        operation       subtract;\n"

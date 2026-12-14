@@ -1285,7 +1285,10 @@ int main(int argc, char **argv)
         CHECK(r.nR == 5 && r.r[0].nPts == 1 && fabs(r.r[0].pts[0][1] - 0.02) < 1e-12 && r.r[4].op == SO_FLOW && !strcmp(r.r[2].patch2, "outlet"), "reports round trip");
         /* a gas setup: p already in Pa, a flow rate in kg/s */
         sim_set_comp(&s, COMP_GAS);
-        CHECK(!strcmp(sim_report_of(&s, "p"), "p") && !strcmp(sim_report_unit(&s, &s.r[4]), "kg/s"), "gas reports: p, kg/s");
+        CHECK(!strcmp(sim_report_of(&s, "p"), "p") && !strcmp(sim_report_unit(&s, &s.r[4]), "m³/s"), "gas reports: p, volume flow still m³/s");
+        s.r[4].op = SO_MFLOW;
+        CHECK(!strcmp(sim_report_unit(&s, &s.r[4]), "kg/s"), "gas mass flow rate in kg/s");
+        s.r[4].op = SO_FLOW;
         sim_set_comp(&s, COMP_INCOMP);
         /* the checks: a missing boundary, the same boundary twice, a field not solved */
         pl_strlcpy(s.r[1].patch, "nowhere", sizeof s.r[1].patch);

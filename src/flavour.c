@@ -378,7 +378,7 @@ static double last_residual(const LogMon *m, double *worst)
     for (int i = 0; m && i < m->nSeries; i++) {
         const Series *s = &m->series[i];
         if (!s->n) continue;
-        double v = s->v[s->n - 1];
+        double v = s->vi[s->n - 1];
         if (v > w) w = v;
         if (v < best) best = v;
     }

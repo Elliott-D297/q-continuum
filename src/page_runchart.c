@@ -63,6 +63,12 @@ void time_ruler(Rectangle r, double t0, double t1, double t, Color fill)
 }
 
 /* ============================================================================ residual chart */
+/* the newest value shown (a step still being read has no final residual yet: the one before) */
+static float last_shown(const Series *s)
+{
+    for (int k = s->n - 1; k >= 0 && k >= s->n - 2; k--) if (s->v[k] > 0) return s->v[k];
+    return 0;
+}
 /* "h (topAir)" -> "topAir"; "I (rays)" and plain names have no region */
 static bool series_region(const char *name, char *out, int cap)
 {
@@ -76,6 +82,8 @@ static bool series_region(const char *name, char *out, int cap)
 /* region the chart shows: the user's pick, or ("-" = not picked) the first region when the series crowd the chart.
    Resolved every frame, because series appear one by one while the first time step is parsed. */
 static char chartRegion[64];
+static int residWin;                 /* All residuals: 0 the last 10 time steps, 1 the last 100, 2 the whole run */
+static float winRowTop;              /*   its buttons on a row of their own (narrow chart): the room they take */
 
 static bool series_shown(const Series *s)
 {
@@ -102,6 +110,64 @@ void run_chart(Rectangle r, LogMon *m)
     ui_rect(r, 12, TH.chartBg);
     ui_rect_lines(r, 12, 1, TH.lineSoft);
     float xw = m && m->nSeries ? chart_max_button(r.x + r.width - 10, r.y + 10) + 8 : 0;   /* the legend wraps before it */
+    winRowTop = 0;
+    if (m && m->nSeries) {
+        /* which residuals: Initial = OpenFOAM's usual plot, each step's first initial residual (normalised by the field's
+           spread about its mean, so a nearly uniform field such as the pressure in a moving-piston engine reads ~1);
+           Final = what the step's last solve left (the converged one); All = every solve of every field in the order they
+           ran, its initial residual then its final one, so the convergence inside each step shows */
+        static const char *RI[] = { "Initial", "Final", "All" };
+        static const char *WI[] = { "Last 10 steps", "Last 100", "Whole run" }, *WC[] = { "10 steps", "100 steps", "Whole run" };
+        int sel = A.set.residMode;
+        bool all = sel == 2;
+        float wide = 200 + (all ? 330 + 8 : 0);
+        bool narrow = r.width - 20 - xw - wide < 160;                  /* keep room for the legend */
+        float sw = narrow ? 170 : 200;
+        Rectangle seg = { r.x + r.width - 10 - xw - sw, r.y + 10, sw, 28 };
+        if (ui_segmented(ui_id("chart-resid"), seg, RI, 3, &sel)) { A.set.residMode = sel; settings_save(&A.set); }
+        ui_tooltip(seg, "Initial: each time step's first initial residual (OpenFOAM's usual plot). Final: the residual left after "
+                        "the step's last solve, the converged one (last PIMPLE corrector, pFinal). All: every solve of every "
+                        "field as it ran: one line from each solve's initial residual down to its final (the dot) and on to the next solve; x = solve number.");
+        xw += sw + 8;
+        if (all) {                                                     /* every solve: how much of the run */
+            const char *tip = "The latest time steps' solves one by one, or the whole run (dense: each column then spans "
+                              "the lowest to the highest residual in it)";
+            if (!narrow) {
+                Rectangle wseg = { seg.x - 8 - 330, r.y + 10, 330, 28 };
+                ui_segmented(ui_id("chart-win"), wseg, WI, 3, &residWin);
+                ui_tooltip(wseg, tip);
+                xw += 330 + 8;
+            } else {                                                   /* short of room: one button that steps through them */
+                float bw = ui_button_width(ICON_CHEVRON_RIGHT, WC[residWin]);
+                Rectangle b = { seg.x - 8 - bw, r.y + 10, bw, 28 };
+                if (ui_button(ui_id("chart-win-cycle"), b, ICON_CHEVRON_RIGHT, WC[residWin], BTN_GHOST)) residWin = (residWin + 1) % 3;
+                ui_tooltip(b, tip);
+                xw += bw + 8;
+            }
+        }
+        ui_tooltip(seg, "Initial: each time step's first initial residual (OpenFOAM's usual plot). Final: the residual left after "
+                        "the step's last solve, the converged one (last PIMPLE corrector, pFinal). All: every solve of every "
+                        "field as it ran: one line from each solve's initial residual down to its final (the dot) and on to the next solve; x = solve number.");
+        xw += sw + 8;
+    }
+    if (m) logmon_show_final(m, A.set.residMode == 1);
+    static LogMon shadow;                                          /* All: the same series, every solve as its points */
+    bool allMode = m && m->nSeries && A.set.residMode == 2;
+    if (allMode) {
+        memcpy(&shadow, m, sizeof shadow);
+        for (int i = 0; i < m->nSeries; i++) {
+            Series *s = &shadow.series[i];
+            if (!s->resid) { s->n = 0; continue; }
+            s->t = s->ta; s->v = s->va; s->n = s->na;
+            if (residWin < 2 && m->steps > 0 && s->na) {               /* the latest steps: solves per step on average */
+                float x0 = (float)m->solveNo - (residWin == 0 ? 10.f : 100.f) * (float)m->solveNo / (float)m->steps;
+                int lo = 0, hi = s->na - 1;
+                while (lo < hi) { int mid = (lo + hi) / 2; if (s->ta[mid] < x0) lo = mid + 1; else hi = mid; }
+                s->t = s->ta + lo; s->v = s->va + lo; s->n = s->na - lo;
+            }
+        }
+        m = &shadow;
+    }
     if (!m || m->nSeries == 0) {
         /* a run that ended with nothing to plot: a linear step (CalculiX *STATIC) is solved in one go, no iterations to show
            (W0, 2026-11-14: it said residuals would appear, after the run) */
@@ -156,7 +222,7 @@ void run_chart(Rectangle r, LogMon *m)
         char lab[96], nm[48];
         pl_strlcpy(nm, s->name, sizeof nm);
         if (chartRegion[0]) { char *o = strrchr(nm, '('); if (o && o > nm) o[-1] = 0; }     /* region is in the pill */
-        snprintf(lab, sizeof lab, "%s  %.1e", nm, s->n ? s->v[s->n - 1] : 0.0);
+        snprintf(lab, sizeof lab, "%s  %.1e", nm, last_shown(s));
         float w = ui_text_w(F_MED, 12.5f, lab) + 30;
         if (oneRow && ly == legendY && lx + w > r.x + r.width - 12 - xw - (i + 1 < m->nSeries ? 48 : 0)) {
             int more = 0; char names[400] = "";
@@ -164,7 +230,7 @@ void run_chart(Rectangle r, LogMon *m)
                 if (chartRegion[0]) { char rg[64]; if (!series_region(m->series[j].name, rg, sizeof rg) || strcmp(rg, chartRegion)) continue; }
                 more++;
                 snprintf(names + strlen(names), sizeof names - strlen(names), "%s%s %.1e", strlen(names) ? "\n" : "", m->series[j].name,
-                         m->series[j].n ? m->series[j].v[m->series[j].n - 1] : 0.0);
+                         last_shown(&m->series[j]));
             }
             char t[16]; snprintf(t, sizeof t, "+%d", more);
             Rectangle chip = { lx, ly, ui_text_w(F_MED, 12.5f, t) + 20, 24 };
@@ -185,6 +251,7 @@ void run_chart(Rectangle r, LogMon *m)
         lx += w + 8;
     }
     bool shortBox = r.height < 200;                              /* large UI scale, small window: tighter margins */
+    if (ly < r.y + 12 + winRowTop) ly = r.y + 12 + winRowTop;    /* under the step-window row */
     float pTop = ly + (shortBox ? 30 : 40);
     Rectangle p = { r.x + 58, pTop, r.width - 58 - 20, r.y + r.height - pTop - (shortBox ? 26 : 34) };
     if (p.height < 40) {
@@ -249,8 +316,33 @@ void run_chart(Rectangle r, LogMon *m)
         int step = s->n > (int)(p.width * 2) ? s->n / (int)(p.width * 2) : 1;
         Vector2 prev = { 0 };
         bool have = false;
+        if (allMode && step == 1) {                                    /* each solve: initial -> final -> next initial, one line */
+            for (int k = 0; k < s->n; k++) {
+                bool fin = s->t[k] - floorf(s->t[k]) > 0.25f;
+                float v = s->v[k];
+                if (!(v > 0)) { have = false; continue; }              /* nothing solved: break the line */
+                float lv = fminf(fmaxf(log10f(v), (float)d0), (float)d1);
+                Vector2 pt = { p.x + (s->t[k] - tmin) / (tmax - tmin) * p.width, p.y + p.height - (lv - d0) / (d1 - d0) * p.height };
+                if (have) DrawLineEx(prev, pt, 1.4f, c);
+                if (fin) DrawCircleV(pt, 2.2f, c);
+                prev = pt; have = true;
+            }
+            continue;
+        }
         for (int k = 0; k < s->n; k += step) {
             float v = s->v[k];
+            if (allMode && step > 1) {                                 /* every solve: the bucket's whole range, top to bottom */
+                float lo = INFINITY, hi = 0, tx = s->t[k];
+                for (int q = k; q < k + step && q < s->n; q++) if (s->v[q] > 0) { lo = fminf(lo, s->v[q]); hi = fmaxf(hi, s->v[q]); }
+                if (!(hi > 0)) { have = false; continue; }
+                float l0 = fminf(fmaxf(log10f(lo), (float)d0), (float)d1), l1 = fminf(fmaxf(log10f(hi), (float)d0), (float)d1);
+                float px = p.x + (tx - tmin) / (tmax - tmin) * p.width;
+                Vector2 a = { px, p.y + p.height - (l0 - d0) / (d1 - d0) * p.height }, b = { px, p.y + p.height - (l1 - d0) / (d1 - d0) * p.height };
+                DrawLineEx(a, b, 1.2f, ui_alpha(c, 0.75f));
+                if (have) DrawLineEx(prev, b, 1.0f, ui_alpha(c, 0.75f));
+                prev = a; have = true;
+                continue;
+            }
             if (step > 1) for (int q = k; q < k + step && q < s->n; q++) if (s->v[q] > v) v = s->v[q];
             if (!(v > 0)) { have = false; continue; }                 /* no residual this step: break the line */
             float lv = fminf(fmaxf(log10f(v), (float)d0), (float)d1);
@@ -267,7 +359,8 @@ void run_chart(Rectangle r, LogMon *m)
         float t = tmin + (mp.x - p.x) / p.width * (tmax - tmin);
         DrawRectangleRec((Rectangle){ mp.x, p.y, 1, p.height }, ui_alpha(TH.text3, 0.6f));
         char lines[MAX_SERIES][64]; int nl = 0; float tw = 0;
-        char head[48]; snprintf(head, sizeof head, "t = %.5g", t);
+        char head[48];
+        if (allMode) snprintf(head, sizeof head, "solve %.0f", floorf(t)); else snprintf(head, sizeof head, "t = %.5g", t);
         for (int i = 0; i < m->nSeries; i++) {
             Series *s = &m->series[i];
             if (!series_shown(s) || !s->n) continue;

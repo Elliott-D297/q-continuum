@@ -50,6 +50,7 @@ typedef struct {
     int   deleteConfirm;        /* deleting a case: 0 type its name, 1 just confirm, 2 don't ask (it goes to the Trash) */
     bool  history;              /* record each case's setup in its .qc-history (git)  */
     bool  reviewSave;           /* show what a save changes before writing it (ROADMAP 3.5) */
+    int   residMode;            /* residual chart: 0 each step's initial residuals, 1 final residuals, 2 every solve (initial and final) */
     int   queueCores;           /* cores queued runs may fill (0 = all)                */
     bool  queuePaused;          /* the queue starts nothing until resumed              */
     int   notify;               /* desktop notification when a run ends: 0 never, 1 when the window isn't in front, 2 always */

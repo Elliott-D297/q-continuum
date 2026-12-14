@@ -250,6 +250,7 @@ void settings_load(Settings *s, const Env *e)
         else if (!strcmp(k, "history")) s->history = atoi(v) != 0;
         else if (!strcmp(k, "delete_confirm")) s->deleteConfirm = atoi(v);
         else if (!strcmp(k, "review_save")) s->reviewSave = atoi(v) != 0;
+        else if (!strcmp(k, "resid_mode")) s->residMode = atoi(v) % 3;
         else if (!strcmp(k, "queue_cores")) s->queueCores = atoi(v);
         else if (!strcmp(k, "queue_paused")) s->queuePaused = atoi(v) != 0;
         else if (!strcmp(k, "notify")) s->notify = atoi(v);
@@ -304,6 +305,7 @@ void settings_save(const Settings *s)
     str_catf(&b, "delete_confirm=%d\nlog_fold=%d\nwhats_new_seen=%d\nreview_save=%d\n", s->deleteConfirm, s->logFold ? 1 : 0, s->whatsNewSeen,
              s->reviewSave ? 1 : 0);
     str_catf(&b, "tour_seen=%d\n", s->tourSeen ? 1 : 0);
+    str_catf(&b, "resid_mode=%d\n", s->residMode);
     str_catf(&b, "intro=%d\n", s->intro ? 1 : 0);
     str_catf(&b, "sounds=%d\nsound_level=%d\nmesh_view=%d\n", s->sounds ? 1 : 0, s->soundLevel, s->meshView ? 1 : 0);
     if (s->lastCase[0]) str_catf(&b, "last_case=%s\nlast_page=%s\nlast_region=%s\n", s->lastCase, s->lastPage, s->lastRegion);

@@ -120,10 +120,10 @@ enum { NUM_ROBUST = 0, NUM_BALANCED, NUM_ACCURATE, NUM__N };
 
 /* reports (user plan step 6): what is measured while the case runs, each a function object in system/controlDict whose
    postProcessing/<name> file the Run page shows as a monitor. A probe: values at points; a surface: an average (area or
-   mass weighted), the flow rate, the least or greatest value on a boundary; a pressure drop: the area-averaged pressure
+   mass weighted), the volume or mass flow rate, the least or greatest value on a boundary; a pressure drop: the area-averaged pressure
    of one boundary minus another's; a volume: the average, least or greatest value in the whole domain */
 enum { RP_PROBE = 0, RP_SURFACE, RP_DROP, RP_VOLUME, RP__N };
-enum { SO_AVG = 0, SO_MASSAVG, SO_FLOW, SO_MIN, SO_MAX, SO__N };
+enum { SO_AVG = 0, SO_MASSAVG, SO_FLOW, SO_MFLOW, SO_MIN, SO_MAX, SO__N };   /* SO_FLOW: the volume flow rate, SO_MFLOW: the mass flow rate */
 enum { VO_AVG = 0, VO_MIN, VO_MAX, VO__N };
 #define SIM_MAX_R 24
 #define SIM_MAX_PROBES 16
@@ -319,7 +319,7 @@ int    sim_report_add(SimSetup *s, int kind, const double centre[3]);
 void   sim_report_remove(SimSetup *s, int i);
 /* the fields a report can measure, as OpenFOAM names them in this setup (U, p, T, k ...; no turbulence viscosity) */
 int    sim_report_fields(const SimSetup *s, const char *out[SIM_MAX_F]);
-/* what the report's numbers are in: "m/s", "Pa", "K", "m³/s" or "kg/s" (a flow rate: the mass flux with heat or a gas) */
+/* what the report's numbers are in: "m/s", "Pa", "K", "m³/s" (a volume flow rate) or "kg/s" (a mass flow rate) */
 const char *sim_report_unit(const SimSetup *s, const SimReport *r);
 /* one line saying what it measures: "Speed at 2 points", "Pressure drop from inlet to outlet" */
 void   sim_report_describe(const SimSetup *s, const SimReport *r, char *out, int cap);

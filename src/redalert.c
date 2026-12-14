@@ -23,7 +23,7 @@ static int cmpf(const void *a, const void *b) { float x = *(const float *)a, y =
 static float median3(const Series *s)
 {
     float v[3] = { 0, 0, 0 }; int n = 0;
-    for (int i = s->n - 1; i >= 0 && n < 3; i--) v[n++] = s->v[i];
+    for (int i = s->n - 1; i >= 0 && n < 3; i--) v[n++] = s->vi[i];
     if (n < 3) return n ? v[n - 1] : 0;
     qsort(v, 3, sizeof v[0], cmpf);
     return v[1];
@@ -51,10 +51,10 @@ int red_alert_check(const LogMon *m, bool adjustDt, double maxCo, Alert *out)
     for (int i = 0; i < m->nSeries; i++) {
         const Series *s = &m->series[i];
         if (s->n < 5) continue;
-        float last = s->v[s->n - 1];
+        float last = s->vi[s->n - 1];
         if (isnan(last) || isinf(last)) { add(out, RA_ALERT, "The %s residual is not a number: the solution has blown up.", s->name); out->kind |= RA_RESIDUAL; continue; }
         float mn = INFINITY;
-        for (int k = 0; k < s->n; k++) if (s->v[k] > 0 && s->v[k] < mn) mn = s->v[k];
+        for (int k = 0; k < s->n; k++) if (s->vi[k] > 0 && s->vi[k] < mn) mn = s->vi[k];
         float med = median3(s);
         if (!(mn < INFINITY) || med <= 0) continue;
         double ratio = med / mn;
@@ -62,7 +62,7 @@ int red_alert_check(const LogMon *m, bool adjustDt, double maxCo, Alert *out)
     }
     if (worst >= 0) {
         const Series *s = &m->series[worst];
-        float mn = INFINITY; for (int k = 0; k < s->n; k++) if (s->v[k] > 0 && s->v[k] < mn) mn = s->v[k];
+        float mn = INFINITY; for (int k = 0; k < s->n; k++) if (s->vi[k] > 0 && s->vi[k] < mn) mn = s->vi[k];
         double med = median3(s);
         bool alert = med > 0.1 && worstRatio >= 1000;
         add(out, alert ? RA_ALERT : RA_WATCH, "The %s initial residual rose from %.2g to %.2g (%.0f times its lowest).", s->name, mn, med, worstRatio);

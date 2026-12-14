@@ -189,12 +189,20 @@ bool rpt_case(const char *casePath, char *out, int ocap, char *err, int ecap)
         int pi = logset_primary(ls, c->s.app);
         if (pi >= 0 && ls->logs[pi].nSeries) {
             LogMon *m = &ls->logs[pi];
-            RptSeries rs[RPT_MAX_SERIES]; int nrs = 0;
-            for (int i = 0; i < m->nSeries && nrs < RPT_MAX_SERIES; i++) if (m->series[i].n > 0)
-                rs[nrs++] = (RptSeries){ m->series[i].name, m->series[i].t, m->series[i].v, m->series[i].n };
+            RptSeries rs[RPT_MAX_SERIES], rf[RPT_MAX_SERIES]; int nrs = 0;
+            for (int i = 0; i < m->nSeries && nrs < RPT_MAX_SERIES; i++) if (m->series[i].n > 0) {
+                rs[nrs] = (RptSeries){ m->series[i].name, m->series[i].t, m->series[i].vi, m->series[i].n };
+                rf[nrs++] = (RptSeries){ m->series[i].name, m->series[i].t, m->series[i].vf, m->series[i].n };
+            }
             char svg[PL_PATH]; pl_join(svg, sizeof svg, dir, "residuals.svg");
-            if (rpt_svg(svg, "Initial residuals", "time (or iteration)", "residual", rs, nrs, true))
-                str_catf(&b, "## Convergence\n\n![Initial residuals](residuals.svg)\n\nFrom `%s`, %d steps.\n\n", m->name, m->steps);
+            if (rpt_svg(svg, "Initial residuals", "time (or iteration)", "residual", rs, nrs, true)) {
+                str_catf(&b, "## Convergence\n\n![Initial residuals](residuals.svg)\n\n");
+                pl_join(svg, sizeof svg, dir, "residuals_final.svg");
+                if (rpt_svg(svg, "Final residuals (after each step's last solve)", "time (or iteration)", "residual", rf, nrs, true))
+                    str_catf(&b, "![Final residuals](residuals_final.svg)\n\n");
+                str_catf(&b, "From `%s`, %d steps. Initial: each step's first initial residual; final: what is left after the "
+                             "step's last solve (the converged one).\n\n", m->name, m->steps);
+            }
         }
         logset_close(ls);
         free(ls);

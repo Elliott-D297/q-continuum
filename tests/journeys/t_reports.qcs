@@ -1,5 +1,5 @@
 # Reports (setup plan step 6, 2026-11-01): a duct (the converging nozzle's mesh) set up as internal flow, and one report of
-# each kind added from the Reports step's menu: probe points, a surface average, a flow rate, a pressure drop, the
+# each kind added from the Reports step's menu: probe points, a surface average, a volume and a mass flow rate, a pressure drop, the
 # domain's greatest speed. After the run the Run page lists each with its latest value, a click plots it, and Export CSV
 # writes them to reports/. Answers "what is my pressure drop?" and "what is the speed here?" without ParaView.
 budget p95 80 max 600
@@ -38,10 +38,21 @@ wait 5
 note the surface report: the flow rate through the outlet
 click su-rep#3>op
 wait 3
-click text:Flow rate
+click text:Volume flow rate
 wait 5
 assert log simulation.ini operation = flowRate
-assert text Flow rate through outlet
+assert text Volume flow rate through outlet
+note a second surface report: the mass flow rate through the outlet (phi times the density in this incompressible case)
+click su-rep-add
+wait 3
+click text:Surface: an average, a flow rate, the least or greatest on a boundary
+wait 5
+click su-rep#4>op
+wait 3
+click text:Mass flow rate
+wait 5
+assert log simulation.ini operation = massFlowRate
+assert text Mass flow rate through outlet
 screenshot $OUT/02_reports.png
 click su-step#6
 wait 5
@@ -65,6 +76,8 @@ assert file postProcessing/probes1/0/mag(U)
 assert file postProcessing/pressureDrop1/0/multiFieldValue.dat
 assert file postProcessing/volume1/0/volFieldValue.dat
 assert file postProcessing/surface1/0/surfaceFieldValue.dat
+assert file postProcessing/surface2/0/surfaceFieldValue.dat
+assert log system/controlDict scaleFactor
 assert file postProcessing/yPlus/0/yPlus.dat
 note the Run page's reports: each with its value, once the monitors have read their files
 wait-until widget chart-tab#1 timeout 60
@@ -72,6 +85,8 @@ wait 10
 wheel 0 rep-row#0
 assert widget rep-row#0
 assert widget rep-row#3
+assert widget rep-row#4
+assert text Mass flow rate through outlet
 assert text Pressure drop from inlet to outlet
 assert text Speed at 1 point
 assert not text not yet

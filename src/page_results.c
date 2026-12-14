@@ -18,6 +18,17 @@
 #include "report.h"
 #include "xsection.h"
 
+/* a column that is a flow rate through a boundary: 1 a volume flow rate, 2 a mass flow rate, 0 neither; unit is the setup
+   report's ("m³/s" or "kg/s") when the file is one, which tells phi scaled by the density from phi itself */
+static int flow_kind(const char *col, const char *unit)
+{
+    bool phi = !strcmp(col, "sum(phi)"), rphi = !strcmp(col, "sum(rhoPhi)"), un = !strcmp(col, "areaNormalIntegrate(U)");
+    if (!phi && !rphi && !un) return 0;
+    if (unit && !strcmp(unit, "kg/s")) return 2;
+    if (unit && !strcmp(unit, "m³/s")) return 1;
+    return rphi ? 2 : 1;
+}
+
 /* the solver's log: the one the Run page plots */
 static LogMon *solver_log(Case *c)
 {
@@ -162,8 +173,8 @@ void page_foam_results(Rectangle r)
         double lo = 1e9, hi = -1e9;
         for (int i = 0; i < m->nSeries; i++) {
             const Series *s = &m->series[i];
-            if (s->n < 2 || !(s->v[0] > 0) || !(s->v[s->n - 1] > 0)) continue;
-            double o = log10(s->v[0] / s->v[s->n - 1]);
+            if (s->n < 2 || !(s->vi[0] > 0) || !(s->vi[s->n - 1] > 0)) continue;
+            double o = log10(s->vi[0] / s->vi[s->n - 1]);
             if (o < lo) lo = o;
             if (o > hi) hi = o;
         }
@@ -198,10 +209,10 @@ void page_foam_results(Rectangle r)
             if (coeffs && strcmp(f->col[k], "Cd") && strcmp(f->col[k], "Cl") && strncmp(f->col[k], "Cm", 2)) continue;
             if (!strcmp(f->col[k], "Cd")) cd = k;
             if (!strcmp(f->col[k], "Cl")) cl = k;
-            bool flow = !strcmp(f->col[k], "sum(phi)"), mflow = !strcmp(f->col[k], "sum(rhoPhi)");
+            int fk = flow_kind(f->col[k], rep ? unit : NULL);
             const char *label = coeffs ? (!strcmp(f->col[k], "Cd") ? "Drag coefficient Cd" : !strcmp(f->col[k], "Cl") ? "Lift coefficient Cl" : "Moment coefficient Cm")
-                              : flow ? "Flow rate (out is +)" : mflow ? "Mass flow rate (out is +)" : f->col[k];
-            y += number_row(x, y, w, label, rep ? unit : flow ? "m³/s" : mflow ? "kg/s" : "", f, k, !steady);
+                              : fk == 1 ? "Volume flow rate (out is +)" : fk == 2 ? "Mass flow rate (out is +)" : f->col[k];
+            y += number_row(x, y, w, label, rep ? unit : fk == 1 ? "m³/s" : fk == 2 ? "kg/s" : "", f, k, !steady);
             ncol++; shown++;
         }
         if (cd >= 0 && cl >= 0) {                           /* lift over drag */
@@ -244,17 +255,24 @@ void page_foam_results(Rectangle r)
         callout((Rectangle){ x, y, w, h2 }, cmax <= 1 ? TOAST_OK : cmax <= 5 ? TOAST_INFO : TOAST_WARN, cmax <= 5 ? ICON_CIRCLE_CHECK : ICON_TRIANGLE_ALERT, tt, dd);
         y += h2 + 10; nChecks++;
     }
-    {   /* the mass balance: the flow rates the boundaries report (sum(phi), positive out), added up */
-        double net = 0, out = 0; int nb = 0;
+    {   /* the mass balance: the flow rates the boundaries report (positive out), added up: the volume flow rates and the mass
+           flow rates kept apart (a boundary may report both), the set with more boundaries used, the mass one on a tie */
+        double nets[3] = { 0, 0, 0 }, outs[3] = { 0, 0, 0 }; int nbs[3] = { 0, 0, 0 };
         for (int i = 0; i < A.mons.n; i++) {
             const MonFile *f = &A.mons.f[i];
+            char name[64], desc[200], unit[24];
+            snprintf(name, sizeof name, "%.*s", (int)strcspn(f->key, "/"), f->key);
+            bool rep = setup_report_info(c, name, desc, sizeof desc, unit, sizeof unit);
             for (int k = 0; k < f->nCols; k++) {
-                if (strcmp(f->col[k], "sum(phi)") && strcmp(f->col[k], "sum(rhoPhi)")) continue;
+                int fk = flow_kind(f->col[k], rep ? unit : NULL);
+                if (!fk) continue;
                 float v = last_value(f, k);
                 if (isnan(v)) continue;
-                net += v; if (v > 0) out += v; nb++;
+                nets[fk] += v; if (v > 0) outs[fk] += v; nbs[fk]++;
             }
         }
+        int use = nbs[2] >= nbs[1] ? 2 : 1;
+        double net = nets[use], out = outs[use]; int nb = nbs[use];
         if (nb >= 2 && out > 0) {
             double imb = fabs(net) / out * 100;
             char tt[120]; pl_fmt_ui(tt, sizeof tt, "Mass balance: %.2g %% %s", imb, net > 0 ? "more out than in" : "more in than out");

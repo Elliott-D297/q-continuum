@@ -19,16 +19,49 @@
 #define TEXT_CAP_MAX (3 << 20)          /* keep at most ~3 MB of each log in memory */
 
 /* ============================================================================ series */
+/* every series keeps vi (and vf, the same unless a residual's final residual is set); v points at the one shown */
 static void series_push(Series *s, float t, float v)
 {
     if (s->n == s->cap) {
         s->cap = s->cap ? s->cap * 2 : 256;
         s->t = realloc(s->t, sizeof(float) * (size_t)s->cap);
-        s->v = realloc(s->v, sizeof(float) * (size_t)s->cap);
+        s->vi = realloc(s->vi, sizeof(float) * (size_t)s->cap);
+        s->vf = realloc(s->vf, sizeof(float) * (size_t)s->cap);
     }
-    s->t[s->n] = t; s->v[s->n] = v; s->n++;
+    s->v = s->resid && s->showFinal ? s->vf : s->vi;
+    s->t[s->n] = t; s->vi[s->n] = v; s->vf[s->n] = v; s->n++;
 }
-static void series_free(Series *s) { free(s->t); free(s->v); memset(s, 0, sizeof *s); }
+static void series_free(Series *s) { free(s->t); free(s->vi); free(s->vf); free(s->ta); free(s->va); memset(s, 0, sizeof *s); }
+
+static void series_push_all(Series *s, float x, float v)
+{
+    if (s->na == s->capa) {
+        s->capa = s->capa ? s->capa * 2 : 1024;
+        s->ta = realloc(s->ta, sizeof(float) * (size_t)s->capa);
+        s->va = realloc(s->va, sizeof(float) * (size_t)s->capa);
+    }
+    s->ta[s->na] = x; s->va[s->na] = v; s->na++;
+}
+
+/* the step is over: its last solves' final residuals are the ones shown */
+static void flush_final(LogMon *m)
+{
+    for (int i = 0; i < m->nSeries; i++) {
+        Series *s = &m->series[i];
+        if (s->hasPend && s->n) s->vf[s->n - 1] = s->pendF;
+        s->hasPend = false;
+    }
+}
+
+void logmon_show_final(LogMon *m, bool fin)
+{
+    for (int i = 0; i < m->nSeries; i++) {
+        Series *s = &m->series[i];
+        if (!s->resid) continue;
+        s->showFinal = fin;
+        s->v = fin ? s->vf : s->vi;
+    }
+}
 
 static int series_index(LogMon *m, const char *name)
 {
@@ -159,6 +192,7 @@ static void parse_line(LogMon *m, const char *line)
         m->time = t;
         m->steps++;
         m->boundBits <<= 1;
+        flush_final(m);
         memset(m->seenThisStep, 0, sizeof m->seenThisStep);
         m->region[0] = 0;
         return;
@@ -224,18 +258,28 @@ static void parse_line(LogMon *m, const char *line)
         double r0 = num_after(sf, "Initial residual = ", &ok);
         if (!ok) return;
         if (!(r0 > 0)) { bool known = false; for (int i = 0; i < m->nSeries; i++) if (!strcmp(m->series[i].name, name)) known = true; if (!known) return; }   /* nothing solved yet (pcorr, a first Uy): no legend entry */
+        bool okf; double r1 = num_after(sf, "Final residual = ", &okf);
         int si = series_index(m, name);
         if (si < 0) return;
         Series *s = &m->series[si];
+        if (!s->resid) { s->resid = true; s->showFinal = si > 0 && m->series[0].showFinal; }   /* new series follow the others */
+        m->solveNo++;                                                  /* every solve, in order: its initial then its final */
+        series_push_all(s, (float)m->solveNo, (float)r0);
+        if (okf) series_push_all(s, (float)m->solveNo + 0.5f, (float)r1);
         if (!m->seenThisStep[si]) {
             series_push(s, (float)m->time, (float)r0);                 /* 0 = nothing to solve; the chart skips it */
+            s->vf[s->n - 1] = NAN;                                     /* filled when the step ends (flush_final) */
+            if (okf) { s->pendF = (float)r1; s->hasPend = true; }
             m->seenThisStep[si] = true;
-        } else if (pl_starts_with(name, "I (rays)") && s->n && r0 > s->v[s->n - 1]) {
-            s->v[s->n - 1] = (float)r0;                          /* worst ray this step */
+        } else if (pl_starts_with(name, "I (rays)") && s->n) {
+            if (r0 > s->vi[s->n - 1]) s->vi[s->n - 1] = (float)r0;      /* worst ray this step */
+            if (okf && (!s->hasPend || r1 > s->pendF)) { s->pendF = (float)r1; s->hasPend = true; }
+        } else if (okf && s->n) {
+            s->pendF = (float)r1; s->hasPend = true;                   /* the last solve of the step: the converged one */
         }
         return;
     }
-    if (!strcmp(line, "End") || pl_starts_with(line, "Finalising parallel run")) { m->ended = true; return; }
+    if (!strcmp(line, "End") || pl_starts_with(line, "Finalising parallel run")) { flush_final(m); m->ended = true; return; }
     /* a crash prints no FOAM FATAL, only "[stack trace]" and the signal handler frame */
     const char *sig = strstr(line, "Foam::sigFpe::sigHandler") ? "Floating-point exception (SIGFPE)"
                     : strstr(line, "Foam::sigSegv::sigHandler") ? "Segmentation fault (SIGSEGV)" : NULL;
@@ -323,6 +367,7 @@ void logmon_step(LogMon *m, double t)
     m->time = t;
     m->steps++;
     m->boundBits <<= 1;
+    flush_final(m);
     memset(m->seenThisStep, 0, sizeof m->seenThisStep);
 }
 

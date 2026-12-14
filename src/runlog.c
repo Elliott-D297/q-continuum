@@ -132,7 +132,7 @@ bool runlog_write(const RunEnd *in, char *id, int cap)
             const Series *s = &m.series[i];
             if (s->n <= 0) continue;
             pl_strlcpy(r.resName[r.nRes], s->name, sizeof r.resName[0]);
-            r.resVal[r.nRes++] = s->v[s->n - 1];
+            r.resVal[r.nRes++] = s->vi[s->n - 1];
         }
         if (!strcmp(r.outcome, "failed")) {                         /* the error in words, as the Run page shows it */
             Explanation x;

@@ -6,6 +6,9 @@ A desktop GUI for OpenFOAM v2606 in C and raylib (LCARS-styled), run on Ubuntu u
 request, decisions (one step at a time with the user's OK; offer the push after each), steps with their state and a
 progress log. Keep its log current. `docs/ENGINE_GUIDE.md` holds each step's hand-worked check. Branch `engine-sims`.
 
+**Ongoing (2026-12-14): the mesh setup plan.** Read `docs/MESH_SETUP_PLAN.md` first: iterative meshing again and again,
+refinement where checkMesh flags faces, then a mesh setup review. Its progress log is kept current; commits stay local.
+
 **Done: the improvement plan and CalculiX parity (2026-11-26 to 11-30).** Read `docs/IMPROVEMENT_PLAN.md` first: the
 request, decisions (push as each step lands; all CalculiX analysis types), steps with their state and a progress log.
 Keep its log current. The whole plan was asked for at once (no per-step approval).

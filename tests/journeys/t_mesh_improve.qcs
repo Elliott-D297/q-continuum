@@ -1,0 +1,55 @@
+# Iterative meshing (2026-12-14, page_meshimprove.c; the user, after a y+ remesh gave a mesh failing 5 checks: "Allow for
+# iterative meshing as well, trying to get the quality better and better"). A small intake (a plenum with three square
+# runners, tools/gen_mini_intake.py) meshed with a prism layer stack far thicker than its cells: the layers fold at the
+# runners' re-entrant edges. snappy's own guards against that (the medial-axis checks, the relaxed iterations) are taken
+# off in the Advanced panel's file, mesher/advanced.ini, so the layer stage leaves illegal faces (about 100, measured
+# 2026-12-14) as it did on the user's intake. With "If checkMesh fails, keep improving it" on (the default), each pass changes one thing
+# from where the last went wrong (a thinner stack keeping the first layer, then fewer layers ...) and the best is kept.
+budget p95 80 max 900
+shell python3 "$QC_TESTS/tools/gen_mini_intake.py" $SB/ws/mini.stl && mkdir -p $SB/ws/mi/system && printf 'FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }\napplication simpleFoam;\nstartTime 0;\nendTime 10;\ndeltaT 1;\nwriteControl timeStep;\nwriteInterval 10;\n' > $SB/ws/mi/system/controlDict && mkdir -p $SB/ws/mi/mesher && printf 'system/snappyHexMeshDict addLayersControls/maxThicknessToMedialRatio = 1\nsystem/snappyHexMeshDict addLayersControls/minMedialAxisAngle = 10\nsystem/snappyHexMeshDict addLayersControls/nRelaxedIter = 0\n' > $SB/ws/mi/mesher/advanced.ini
+open $SB/ws/mi
+click nav:mesh
+wait-until page Mesh
+click text:STL mesher
+wait 5
+click stl-path
+enter $SB/ws/mini.stl
+wait 10
+click stl-next
+wait 3
+click stl-next
+wait 5
+click stl-name-kinds
+wait 5
+click stl-next
+wait 5
+note a stack of 10 layers 300 % of the base size thick: far more than the wall cells
+click stl-nl
+key A ctrl
+enter 10
+wait 3
+click stl-pt
+key A ctrl
+enter 300
+wait 3
+click stl-next
+wait 5
+assert text If checkMesh fails, keep improving it
+screenshot $OUT/1_generate.png
+click stl-gen
+wait-until job running timeout 20
+wait-until job finished timeout 900
+screenshot $OUT/2_after_first.png
+note the loop: passes until checkMesh passes, or nothing is left to change
+wait-until text Improving the mesh timeout 30
+screenshot $OUT/3_improving.png
+wait-until text The mesh passes checkMesh after timeout 1200
+wait-until job idle timeout 60
+screenshot $OUT/4_done.png
+shell cp log.checkMesh $OUT/check.final; grep -E "^(prism|improve)" mesher/mesher.ini > $OUT/ini.final; ls mesher/improve/best > $OUT/best.ls 2>&1
+assert log log.checkMesh Mesh OK.
+assert log log.snappyLayers Finished meshing without any errors
+note the first pass left illegal faces; the kept best is the last pass (the clean one)
+assert text illegal faces
+assert text (best)
+assert file mesher/improve/best/polyMesh/owner

@@ -57,4 +57,9 @@ void sm_save_cfg(void);
 void sm_select_region(int r);
 void sm_view_forget(void);
 void sm_view_panel(Rectangle view);
+/* iterative meshing (page_meshimprove.c, 2026-12-14) */
+bool stlmesh_improve_cfg(Case *c, MeshCfg *m, double *h, bool *even);
+bool stlmesh_improve_pass(Case *c, const MeshCfg *m, bool layersOnly);
+void stlmesh_reload_cfg(Case *c);
+
 #endif

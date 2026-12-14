@@ -1539,6 +1539,7 @@ static void on_job_finished(Job *j)
     /* a mesh imported: its boundary condition files at once (the setup writes 0/ for its patches) */
     if (here && !j->failed && !j->stopped && !strcmp(j->title, "Mesh") && setup_after_import(A.cs)) case_rescan(A.cs);
     app_movie_finished(j);
+    meshimp_on_job_finished(j);   /* before the y+ fix: it waits on the loop */
     yfix_on_job_finished(j);
     app_rescan_cases(true);
     /* a desktop notification for a long run, when the window isn't in front (or always, by the setting) */
@@ -1630,6 +1631,7 @@ static void frame(void)
         converge_watch(k, j, now);
     }
     PROF("jobs");
+    meshimp_tick();
     yfix_tick();
     coupling_frame(now);
     PROF("coupling");

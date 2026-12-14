@@ -1,0 +1,113 @@
+/*---------------------------------------------------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2606                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+memory pool : not available
+
+--> FOAM Warning : allowSystemOperations : Allowing user-supplied system call operations.
+                   This can be a security risk if running untrusted cases
+                   through e.g. 'coded' on-the-fly-compilation functionality.
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+Create time
+
+Create mesh for time = 0
+
+Check mesh...
+
+
+Mesh stats 
+    points:           3344471
+    faces:            9274687
+    internal faces:   8898765
+    cells:            2970756
+    faces per cell:   6.1174502
+    boundary patches: 11
+    point zones:      1
+    face zones:       0
+    cell zones:       0
+
+Overall number of cells of each type:
+    hexahedra:     2696963
+    prisms:        84237
+    wedges:        3
+    pyramids:      0
+    tet wedges:    228
+    tetrahedra:    7
+    polyhedra:     189318
+    Breakdown of polyhedra by number of faces:
+        faces   number of cells
+            4   12093
+            5   6866
+            6   28091
+            7   31181
+            8   7744
+            9   73317
+           10   103
+           11   12
+           12   24913
+           15   3958
+           18   1039
+           21   1
+
+Checking topology...
+    Boundary definition OK.
+    Cell to face addressing OK.
+    Point usage OK.
+    Upper triangular ordering OK.
+    Face vertices OK.
+    Number of regions: 1 (OK).
+
+Checking patch topology for multiply connected surfaces...
+                   Patch    Faces   Points  Surface topology
+                  wall_1   223698   227733  ok (non-closed singly connected)
+                  wall_2    31648    33107  ok (non-closed singly connected)
+                  wall_3    30960    32437  ok (non-closed singly connected)
+                  wall_4    30274    31753  ok (non-closed singly connected)
+                  wall_5    29588    31067  ok (non-closed singly connected)
+                  wall_6    19772    22582  ok (non-closed singly connected)
+                 Inlet_1     2409     2681  ok (non-closed singly connected)
+                Outlet_4     1894     2033  ok (non-closed singly connected)
+                Outlet_3     1888     2027  ok (non-closed singly connected)
+                Outlet_1     1900     2039  ok (non-closed singly connected)
+                Outlet_2     1891     2030  ok (non-closed singly connected)
+                    ".*"   375922   386779      ok (closed singly connected)
+
+
+Checking faceZone topology for multiply connected surfaces...
+    No faceZones found.
+
+Checking basic cellZone addressing...
+    No cellZones found.
+
+Checking basic pointZone addressing...
+               PointZone  PointsBoundingBox
+            frozenPoints       0(1e+150 1e+150 1e+150) (-1e+150 -1e+150 -1e+150)
+
+Checking geometry...
+    Overall domain bounding box (0.009955934 0 0.0021543205) (0.39735338 0.1948381 0.082154326)
+    Mesh has 3 geometric (non-empty/wedge) directions (1 1 1)
+    Mesh has 3 solution (non-empty) directions (1 1 1)
+    Boundary openness (-2.297218e-15 1.1697746e-16 1.0906142e-15) OK.
+ ***High aspect ratio cells found, Max aspect ratio: 1.401895e+94, number of cells 40
+  <<Writing 40 cells with high aspect ratio to set highAspectRatioCells
+    Minimum face area = 6.901622e-09. Maximum face area = 9.1946954e-06.  Face area magnitudes OK.
+ ***Zero or negative cell volume detected.  Minimum negative volume: -3.0824501e-10, Number of negative volume cells: 40
+  <<Writing 40 zero volume cells to set zeroVolumeCells
+    Mesh non-orthogonality Max: 173.54374 average: 8.9864927
+   *Number of severely non-orthogonal (> 70 degrees) faces: 275.
+ ***Number of non-orthogonality errors: 123.
+  <<Writing 398 non-orthogonal faces to set nonOrthoFaces
+ ***Error in face pyramids: 281 faces are incorrectly oriented.
+  <<Writing 204 faces with incorrect orientation to set wrongOrientedFaces
+ ***Max skewness = 305.73664, 34 highly skew faces detected which may impair the quality of the results
+  <<Writing 34 skew faces to set skewFaces
+    Coupled point location match (average 0) OK.
+
+Failed 5 mesh checks.
+
+End
+

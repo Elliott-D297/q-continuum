@@ -1,0 +1,22 @@
+patch  faces        layers        overall thickness
+                target   mesh     [m]       [%]
+-----  -----    -----    ----     ---       ---
+wall_1 223698   4        3.81     0.00184   94.6    
+wall_2 31648    4        3.79     0.00184   94.8    
+wall_3 30960    4        3.57     0.00174   89.4    
+wall_4 30274    4        3.78     0.00183   94.5    
+wall_5 29588    4        3.64     0.00177   91.1    
+wall_6 19772    4        1.76     0.000868  44.7    
+
+Checking final mesh ...
+Checking faces in error :
+    non-orthogonality > 65  degrees                        : 1055
+    faces with face pyramid volume < 1e-13                 : 42
+    faces with face-decomposition tet quality < 1e-15      : 104
+    faces with concavity > 80  degrees                     : 1
+    faces with skewness > 4   (internal) or 20  (boundary) : 0
+    faces with interpolation weights (0..1)  < 0.05        : 3
+    faces with volume ratio of neighbour cells < 0.01      : 1
+    faces with face twist < 0.02                           : 1
+    faces on cells with determinant < 0.001                : 0
+Finished meshing with 1207 illegal faces (concave, zero area or negative cell pyramid volume)

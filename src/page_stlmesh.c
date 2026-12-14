@@ -448,6 +448,7 @@ static double cells_estimate(void);
 static void generate_after_clean(void) { if (A.cs) generate(A.cs); }
 /* Redo the layers only (E3): the kept mesh before the layers, the second stage again with the layer settings now. The flag
    is taken (and cleared) as generate() starts, so a cancelled clean can't leave the next Generate layers-only */
+static bool g_improving;   /* a pass of iterative meshing (page_meshimprove.c): not a new Generate, and a kept mesh that no longer fits means the whole mesh */
 static void redo_layers(Case *c) { g_layersOnly = true; generate(c); }
 static void relayer_after_clean(void) { if (A.cs) redo_layers(A.cs); }
 
@@ -633,13 +634,18 @@ static void generate(Case *c)
     if (!prepare(c)) return;
     if (lo) {                                              /* the kept mesh must come from what is written now */
         char why[200];
-        if (!snapped_fits(c, why, sizeof why)) { ui_toast(TOAST_WARN, "%s", why); return; }
+        if (!snapped_fits(c, why, sizeof why)) {
+            if (!g_improving) { ui_toast(TOAST_WARN, "%s", why); return; }
+            lo = false;                                    /* improving: the whole mesh instead */
+        }
     }
     /* what this mesh is estimated at: once made, the logs say what snappy made, and later estimates learn from it */
     if (STLP.loaded && STLP.m.mesher == MESHER_SNAPPY && !STLP.m.twoD) mesher_record_estimate(c->s.path, &STLP.m, &STLP.stl, lo);
     MeshOverrides ov; mo_init(&ov); mo_load(c->s.path, &ov);   /* the Advanced panel's command-line options */
     job_reset(A.cj, "Mesh");
-    job_add(A.cj, "clear", "Clear the old mesh", "rm -rf constant/polyMesh 0/polyMesh processor*; echo cleared", "log.meshClear", false);
+    job_add(A.cj, "clear", "Clear the old mesh", lo ? "rm -rf constant/polyMesh 0/polyMesh processor*; echo cleared"
+            /* a whole mesh: an older layer stage's log would describe layers this one may not have */
+            : "rm -rf constant/polyMesh 0/polyMesh processor* log.snappyLayers; echo cleared", "log.meshClear", false);
     if (STLP.m.mesher == MESHER_FOAMY) {
         if (STLP.m.twoD) job_add(A.cj, "foamyQuadMesh", "foamyQuadMesh + extrude2DMesh", mesher_foamy2d_cmd(), "log.foamyQuadMesh", false);
         else job_add(A.cj, "foamyHexMesh", "foamyHexMesh (slow)", mesher_foamy_cmd(), "log.foamyHexMesh", false);
@@ -735,8 +741,12 @@ static void generate(Case *c)
     job_add(A.cj, "checkMesh", "checkMesh", cm, "log.checkMesh", false);
     mo_free(&ov);
     A.cj->procs = STLP.m.mesher == MESHER_SNAPPY ? mesh_procs() : 1;   /* parallel snappy: cores of its own */
-    if (job_start(A.cj, c->s.path, app_bashrc(), GetTime())) ui_toast(TOAST_INFO, "Meshing %s: the Run page shows the log", pl_basename(STLP.m.cad[0] ? STLP.m.cad : STLP.m.stl));
-    else ui_toast(TOAST_ERR, "Could not start the mesher");
+    if (job_start(A.cj, c->s.path, app_bashrc(), GetTime())) {
+        if (!g_improving) {
+            ui_toast(TOAST_INFO, "Meshing %s: the Run page shows the log", pl_basename(STLP.m.cad[0] ? STLP.m.cad : STLP.m.stl));
+            meshimp_note_generate(c, STLP.m.mesher == MESHER_SNAPPY && !STLP.m.twoD && !salome_mesher() && !mesher_poly_convert(&STLP.m));
+        }
+    } else ui_toast(TOAST_ERR, "Could not start the mesher");
 }
 
 void stlmesh_generate(Case *c) { sync_case(c); if (STLP.loaded) step_open(ST_GEN); generate(c); }   /* the step bar's: the flow is at its end */
@@ -2413,6 +2423,22 @@ static float generate_step(Case *c, float x, float y, float w)
         if (ui_button(ui_id("stl-fail-retry"), (Rectangle){ x + 52 + lw, y + ch - 44, rw, 34 }, ICON_REFRESH_CW, "Try again", BTN_GHOST)) generate(c);
         y += ch + 14;
     }
+    if (!salome_mesher() && STLP.m.mesher == MESHER_SNAPPY && !STLP.m.twoD) {   /* iterative meshing (2026-12-14) */
+        bool on = STLP.m.improve > 0;
+        const char *lab = "If checkMesh fails, keep improving it: up to";
+        if (ui_checkbox(ui_id("stl-improve"), (Rectangle){ x, y + 4, 24, 24 }, &on, lab)) { STLP.m.improve = on ? (STLP.m.improve > 0 ? STLP.m.improve : 4) : 0; sm_save_cfg(); }
+        float tx = x + 24 + ui_text_w(F_REG, 13.5f, lab) + 10;
+        ui_disable(!on);
+        char b[16]; snprintf(b, sizeof b, "%d", STLP.m.improve > 0 ? STLP.m.improve : 4);
+        if (ui_input(ui_id("stl-improve-n"), (Rectangle){ tx, y, 52, 32 }, b, sizeof b, NULL, INPUT_MONO | INPUT_NUMERIC)) {
+            int v = atoi(b);
+            if (v < 1 || v > 12) ui_toast(TOAST_ERR, "Give a number of passes from 1 to 12"); else { STLP.m.improve = v; sm_save_cfg(); }
+        }
+        ui_disable(false);
+        ui_text_clip(F_REG, 13.5f, "more passes, each changing one thing; the best is kept", tx + 62, y + 8, w - (tx + 62 - x), TH.text2);
+        y += 44;
+    }
+    y += meshimp_panel(c, x, y, w);
     if (running && !strcmp(A.cj->title, "Mesh")) {
         char t[200]; pl_fmt_ui(t, sizeof t, "Step %d of %d: %s. The Run page shows the log.", A.cj->cur + 1, A.cj->n,
                                A.cj->steps[A.cj->cur < A.cj->n ? A.cj->cur : 0].label);
@@ -2605,13 +2631,25 @@ static double first_layer(const MeshCfg *m)
     return total * (r - 1) / (pow(r, m->layers) - 1);
 }
 
+/* the settings as Generate writes them: whether the layered walls' surface cells are all one size follows from the
+   layers themselves when it is automatic (mesher_resolve_even). Sizing layers from the settings without it went wrong on
+   the user's intake (2026-12-14): planned for 2.5 mm wall cells, written on 0.625 mm ones, so the stack came out 3.1
+   cells thick and the layer stage left 1213 illegal faces */
+static MeshCfg as_written(const MeshCfg *m)
+{
+    MeshCfg t = *m;
+    mesher_resolve_even(&t, &STLP.stl);
+    return t;
+}
+
 bool stlmesh_wall_layers(Case *c, double *first, int *n, double *cell)
 {
     sync_case(c);
     if (!STLP.loaded) return false;
-    if (cell) *cell = mesher_layer_cell(&STLP.m);
-    if (!STLP.m.prism || STLP.m.layers < 1) return false;
-    if (first) *first = first_layer(&STLP.m);
+    MeshCfg w = as_written(&STLP.m);
+    if (cell) *cell = mesher_layer_cell(&w);
+    if (!w.prism || w.layers < 1) return false;
+    if (first) *first = first_layer(&w);
     if (n) *n = STLP.m.layers;
     return true;
 }
@@ -2635,19 +2673,28 @@ static bool plan_wall_layers(Case *c, double y1, MeshCfg *out, int *refined)
         MeshCfg t = *m0;
         t.targetPct = m0->targetPct / pow(2, d);
         t.minPct = m0->minPct / pow(2, d);
-        double h = mesher_layer_cell(&t);
-        if (!(h > 0) || y1 > LAYER_STACK_MAX * h) return false;   /* thicker than the cells: no layers wanted */
-        if (y1 < LAYER_FIRST_MIN * h) continue;
+        t.prism = true;
+        if (t.layers < 1) t.layers = 1;
         static const double R[] = { 1.2, 1.25, 1.3 };
         for (int ri = 0; ri < 3; ri++) {
             double r = R[ri];
-            int k = y1 >= LAYER_OUTER_MIN * h ? 1 : 1 + (int)ceil(log(LAYER_OUTER_MIN * h / y1) / log(r) - 1e-9);
-            double T = y1 * (pow(r, k) - 1) / (r - 1);
-            if (k > 30 || T > LAYER_STACK_MAX * h) continue;
-            t.prism = true; t.layers = k; t.stretch = r; t.prismPct = 100 * T / t.base;
-            *out = t;
-            if (refined) *refined = d;
-            return true;
+            /* the wall cell depends on the layers (even surface cells or not), the layers on the cell: settle them */
+            for (int it = 0; it < 4; it++) {
+                MeshCfg w = as_written(&t);
+                double h = mesher_layer_cell(&w);
+                if (!(h > 0) || y1 > LAYER_OUTER_MAX * h) return false;   /* thicker than the cells (the writer holds a layer to one): none */
+                if (y1 < LAYER_FIRST_MIN * h) break;                       /* too thin for these cells: refine */
+                int k = y1 >= LAYER_OUTER_MIN * h ? 1 : 1 + (int)ceil(log(LAYER_OUTER_MIN * h / y1) / log(r) - 1e-9);
+                double T = y1 * (pow(r, k) - 1) / (r - 1);
+                if (k > 30 || T > LAYER_STACK_MAX * h) break;
+                bool same = t.layers == k && t.stretch == r;
+                t.layers = k; t.stretch = r; t.prismPct = 100 * T / t.base;
+                MeshCfg w2 = as_written(&t);
+                if (!same && mesher_layer_cell(&w2) != h) continue;        /* the new count changed the wall cell: again */
+                *out = t;
+                if (refined) *refined = d;
+                return true;
+            }
         }
     }
     return false;
@@ -2658,10 +2705,11 @@ bool stlmesh_plan_wall_layers(Case *c, double y1, WallLayerPlan *p)
     MeshCfg m;
     memset(p, 0, sizeof *p);
     if (!plan_wall_layers(c, y1, &m, &p->refined)) return false;
-    p->first = first_layer(&m);
+    MeshCfg w = as_written(&m);
+    p->first = first_layer(&w);
     p->layers = m.layers;
     p->stretch = m.stretch;
-    p->cell = mesher_layer_cell(&m);
+    p->cell = mesher_layer_cell(&w);
     p->cells = mesher_estimate_calibrated(&m, &STLP.stl, mesh_calib(), NULL, NULL);
     p->cellsNow = cells_estimate();
     return true;
@@ -2676,6 +2724,41 @@ bool stlmesh_set_wall_layers(Case *c, double y1, WallLayerPlan *p)
     STLP.m = m;
     sm_save_cfg();
     return true;
+}
+
+/* iterative meshing (page_meshimprove.c): the settings now, the layered walls' surface cell and whether those are one size
+   as Generate writes them; false when the loop doesn't apply (not snappyHexMesh in 3-D) */
+bool stlmesh_improve_cfg(Case *c, MeshCfg *m, double *h, bool *even)
+{
+    sync_case(c);
+    if (!STLP.loaded || STLP.m.mesher != MESHER_SNAPPY || STLP.m.twoD || salome_mesher() || mesher_poly_convert(&STLP.m)) return false;
+    *m = as_written(&STLP.m);                             /* the layers measured against the cells Generate writes (the user's
+                                                              intake: 2.5 mm before, 0.625 mm as written) */
+    *h = mesher_layer_cell(m);
+    *even = mesher_even_layers(m);
+    return true;
+}
+int stlmesh_improve_passes(Case *c) { sync_case(c); return STLP.loaded ? STLP.m.improve : 0; }
+void stlmesh_set_improve_passes(Case *c, int n) { sync_case(c); if (STLP.loaded) { STLP.m.improve = n; sm_save_cfg(); } }
+/* a pass: these settings saved, then only the layers again (when the kept mesh before them still fits) or the whole mesh;
+   false: no mesh job started */
+bool stlmesh_improve_pass(Case *c, const MeshCfg *m, bool layersOnly)
+{
+    sync_case(c);
+    if (!STLP.loaded) return false;
+    STLP.m = *m;
+    sm_save_cfg();
+    g_improving = true;
+    if (layersOnly && snapped_kept(c)) redo_layers(c); else generate(c);
+    g_improving = false;
+    return A.cj->active && !strcmp(A.cj->title, "Mesh") && !strcmp(A.cj->casePath, c->s.path);
+}
+/* the settings read again from mesher/mesher.ini (the loop put back an earlier pass's) */
+void stlmesh_reload_cfg(Case *c)
+{
+    sync_case(c);
+    MeshCfg t;
+    if (STLP.loaded && mesher_load(c->s.path, &t)) { STLP.m = t; STLP.gen++; }
 }
 
 void stlmesh_plan_text(const WallLayerPlan *p, char *out, size_t cap)

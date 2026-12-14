@@ -408,6 +408,17 @@ void  stlmesh_plan_text(const WallLayerPlan *p, char *out, size_t cap);   /* "14
 float yfix_band(Case *c, Rectangle r);              /* drawn at the top of r: the height used (0 none) */
 void  yfix_on_job_finished(const Job *j);           /* app.c: a job ended */
 void  yfix_tick(void);                              /* app.c: each frame, the next stage of a fix under way */
+/* page_meshimprove.c: iterative meshing (2026-12-14). After a Generate that fails checkMesh, up to Mesh > Generate's
+   number of passes more, each changing one thing (meshimprove.h), the best kept */
+void  meshimp_note_generate(Case *c, bool applies); /* page_stlmesh.c: a Generate started (not one of the loop's passes) */
+void  meshimp_on_job_finished(const Job *j);        /* app.c: a job ended (before yfix_on_job_finished) */
+void  meshimp_tick(void);                           /* app.c: each frame */
+bool  meshimp_busy(const char *casePath);           /* passes, keeping or putting back a mesh under way */
+bool  meshimp_ok(const char *casePath);             /* the case's mesh on disk passes checkMesh with no illegal faces */
+bool  meshimp_start(Case *c);                       /* Improve the mesh: from the mesh on disk; false: nothing to do */
+float meshimp_panel(Case *c, float x, float y, float w);   /* the passes, on Mesh > Generate: the height used */
+int   stlmesh_improve_passes(Case *c);
+void  stlmesh_set_improve_passes(Case *c, int n);
 double stlmesh_region_perim(Case *c, const char *name, double *area);   /* an STL boundary's edge length, m, and area (0 none) */
 bool  stlmesh_gravity(Case *c, double g[3]);                 /* page_stlmesh.c: 9.81 m/s² down the mesher's up direction; false: no STL */
 int   stlmesh_up_axis(Case *c);                              /* page_stlmesh.c: the STL's up axis (0-2) in its view, -1: no STL */

@@ -136,6 +136,7 @@ void yfix_tick(void)
     if (YF.stage != YF_REMESH && YF.stage != YF_RUN) return;
     if (!A.cs || strcmp(A.cs->s.path, YF.path)) { yf_cancel("another case was opened, so it stopped there"); return; }
     if (A.cj->active) return;                              /* the job before is still ending */
+    if (YF.stage == YF_RUN && meshimp_busy(YF.path)) return;   /* the new mesh failed checkMesh: being improved */
     Case *c = A.cs;
     if (YF.stage == YF_REMESH) {
         char msg[160];
@@ -156,8 +157,13 @@ void yfix_tick(void)
         else yf_cancel("the mesh did not start (the message above says why)");
         return;
     }
-    /* the new mesh is made: its case files, then the run from the start */
+    /* the new mesh is made: its case files, then the run from the start; never on a mesh that fails its checks (the user's
+       intake, 2026-12-14: 4 layers 3 cells thick, 40 cells inside out, and simpleFoam stopped on a floating point exception) */
     YF.stage = YF_IDLE;
+    if (YF.remesh && !meshimp_ok(c->s.path)) {
+        ui_toast(TOAST_WARN, "y+ fix: the new mesh has cells inside out even after improving it (Mesh > Generate has the passes), so the run was not started");
+        return;
+    }
     if (!setup_write_case(c)) { ui_toast(TOAST_WARN, "y+ fix: the case files were not written for the new mesh, so the run was not started"); return; }
     A.continueRun = false;
     case_rescan(c);

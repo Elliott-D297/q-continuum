@@ -97,6 +97,62 @@ asked the box for 22 layers 3 cells thick from 109 µm: they collapsed and the w
 one (two levels finer, 2.5 mm cells, 10 layers growing by 1.25) it went from 17 to 20 down to 3 to 3.9, about 0.7 where the
 layers grew; the box's sharp corners keep a few cells without, and a second fix takes it nearer 1. (Journey `t_yfix`.)
 
+**The fix's first remesh of the user's intake failed checkMesh** (5 failed checks, 40 cells inside out; simpleFoam then
+stopped on a floating point exception). The layer plan had sized the layers for the settings as they stood, where the
+walls' surface cells were 2.5 mm, but Generate works out "even surface cells under the layers" from the layers (automatic:
+`mesher_resolve_even`) and refined those walls to 0.625 mm: 4 layers planned at 0.99 of a cell came out 3.1 cells thick
+(the writer holds the outer layer to one cell), and the layer stage left 1213 illegal faces. The plan now works the cell
+out as Generate writes it, for each layer count it tries (`as_written`), and keeps a single layer under one cell (the
+writer's limit). The layer stage alone on the intake's kept snapped mesh (16 processes, 0.625 mm wall cells):
+
+| Layers | Stack (wall cells) | Illegal faces | Grown |
+|---|---|---|---|
+| 4 at 1.2 (the fix's) | 3.1 | 1213 | 3.6 to 3.8 of 4 |
+| the same, no relaxed iterations, 50 iterations | 3.1 | 921 | |
+| the same, featureAngle 60 | 3.1 | 1270 | |
+| the same, maxThicknessToMedialRatio 0.15, minMedialAxisAngle 130 | 3.1 | 1399 | |
+| the same, normals and thickness smoothed more (3, 6, 20) | 3.1 | 566 | |
+| 4 at 1.2 | 1.25 | 11 | 3.9 to 4.0 |
+| 4 at 1.2 | 1.0 | 1 | |
+| 4 at 1.2 | 0.8 | **0** | 3.8 to 3.9 |
+| 1 (what the plan writes now) | 0.74 | **0** | 1 of 1 |
+| 1 (iterative meshing's first change) | 0.58 | **0** | 1 of 1 |
+
+The stack's thickness against its cells is what breaks the layers; snappy's own layer controls hardly help.
+
+### Iterative meshing (2026-12-14)
+
+The user: "Allow for iterative meshing as well, trying to get the quality better and better". Mesh > Generate has
+**If checkMesh fails, keep improving it: up to N more passes** (on by default, 4; `improve_passes` in mesher.ini, not part
+of the mesh's signature) and, while the mesh on disk fails, **Improve the mesh**. Each pass changes one thing, chosen from
+where the last one went wrong (`meshimprove.c`), and the passes are listed with what each changed and what came out:
+
+- **The layer stage left the faces** (snappy's check after snapping clean): the layer stage again on the kept snapped mesh
+  (seconds to a minute), the walls' surface cells pinned as they were so it still fits: the stack held to one wall cell
+  keeping the first layer (fewer layers, growing faster if the outer one would be under 0.3 of the cell), then 0.75 of a
+  cell, then one layer 0.5 to 0.75 of the cell (on the intake one layer 0.58 or 0.74 of the cell grew clean and 0.3 left
+  40 illegal faces: a single layer thin against its cell fails too), then no layers.
+- **The snap stage did, or there are no layers**: the whole mesh again with more snapping (`snapControls` nSolveIter 100,
+  nRelaxIter 8, nFeatureSnapIter 15, as Advanced panel values), then the minimum surface cells half the size.
+
+A pass is **severe** when cells are inside out (negative volumes, wrong-way face pyramids), cells are open or a face is 89°
+or more non-orthogonal: it can't be run as it is. Anything else checkMesh flags (a few skewed faces) is worth improving
+but not worth losing the layers over, so "no layers" is only tried against a severe pass. Passes are compared on severe,
+then cells inside out, checkMesh's failed checks, snappy's illegal faces, the layers grown and the worst
+non-orthogonality.
+
+**On the user's intake** (a copy, 2026-12-14; the y+ fix's mesh: 5 failed checks, 321 faces and cells inside out, 1207
+illegal faces): Improve the mesh ran one pass, 34 s on 16 processes: one layer from the same 362 µm first layer, 0.58 of
+the 0.625 mm wall cell; snappy's checks clean, the layer grown everywhere, 2.00 M cells, and checkMesh flagging only 5
+skewed faces (8.96 against its 4), nothing inside out. The first version of the loop had measured the stack against the
+settings before the automatic even cells were worked out (the same slip as the y+ plan's) and ended by dropping the
+layers for a "Mesh OK". The best so far is copied to `mesher/improve/best` before the next pass meshes over it and put
+back (mesh, settings, dictionaries, logs) when the loop ends on a worse one. It stops at the first pass with checkMesh
+passing and no illegal faces, when the passes run out, or when nothing is left to change. The y+ fix waits for it and
+never starts its rerun on a severe mesh. (`test_meshimprove` reads the intake's logs; journey
+`t_mesh_improve`: a small intake, `tests/tools/gen_mini_intake.py`, with 10 layers 3 cells thick and snappy's
+medial-axis guards off left illegal faces; one pass, 5 layers in one cell from the same first layer, passes.)
+
 ### The cell estimate learns from the last mesh (2026-12-14)
 
 Generate records the estimate it was made from (`mesher/estimate.txt`: the cells before the layers and in them); the logs

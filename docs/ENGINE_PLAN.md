@@ -100,3 +100,6 @@ and reports.
   from the case's openings (`src/wallyplus.c`), and a band over the run chart offers to stop, remesh and rerun when the
   walls' y+ settles off target (`src/page_yfix.c`), with layers snappy can grow (refining the walls' cells when the
   first layer would be thinner than 0.025 of its cell). All in docs/CALCULATORS.md section 1. E1 still needs the OK.
+- 2026-12-14 (side request): the y+ fix's remesh broke the user's intake (the layer plan ignored the automatic even
+  surface cells: layers 3.1 cells thick, 1213 illegal faces); fixed. Iterative meshing added (`src/meshimprove.c`,
+  `src/page_meshimprove.c`): after a failing Generate, passes that each change one thing, the best kept. docs/CALCULATORS.md.

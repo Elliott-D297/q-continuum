@@ -846,7 +846,7 @@ void mesher_defaults(MeshCfg *m, const Stl *s)
     m->twoD = false; m->normal2D = s ? stl_thin_axis(s) : 2;
     m->mesher = MESHER_SNAPPY;
     m->curvature = 36; m->surfGrowth = 1.3; m->volGrowth = 1.2; m->featureAngle = 30;
-    m->prism = true; m->layers = 3; m->stretch = 1.2; m->evenLayers = -1;
+    m->prism = true; m->layers = 3; m->stretch = 1.2; m->evenLayers = -1; m->improve = 4;
     m->maxNonOrtho = 65; m->maxSkew = 4;
     mesher_size_defaults(m, s, s ? stl_thickness(s) : 0);
 }
@@ -973,6 +973,8 @@ static bool mesher_load_file(const char *p, MeshCfg *m)
         m->locPicked = sscanf(w, "%lf %lf %lf", &v[0], &v[1], &v[2]) == 3 && isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
         if (m->locPicked) for (int k = 0; k < 3; k++) m->loc[k] = v[k]; }
     m->meshProcs = (int)ini_num(ini, "mesh_processes", 1);
+    m->improve = (int)ini_num(ini, "improve_passes", 4);
+    if (m->improve < 0 || m->improve > 12) m->improve = 4;
     if (m->meshProcs < 1 || m->meshProcs > 1024) m->meshProcs = 1;
     m->nZones = (int)ini_num(ini, "zones", 0);
     if (m->nZones > STL_MAX_ZONES) m->nZones = STL_MAX_ZONES;
@@ -1031,6 +1033,8 @@ static void cfg_text(const MeshCfg *m, Str *bp, bool sig)
     if (m->locPicked) str_catf(&b, "# the point in the fluid, picked (else worked out from the part)\nlocation_in_mesh = %.10g %.10g %.10g\n", m->loc[0], m->loc[1], m->loc[2]);
     if (!sig && m->meshProcs > 1)                          /* how it is run, not what it makes: not in the mesh's signature */
         str_catf(&b, "# snappyHexMesh on this many processes (decomposePar, -parallel, reconstructParMesh)\nmesh_processes = %d\n", m->meshProcs);
+    if (!sig)                                              /* how it is made, not what: not in the signature either */
+        str_catf(&b, "# when checkMesh fails, up to this many more passes, each changing one thing (Mesh > Generate); 0: none\nimprove_passes = %d\n", m->improve);
     str_catf(&b, "# zoneN = kind  a(x y z)  b(x y z)  radius  size_pct   (box: a = min, b = max; sphere: a = centre; cylinder: a, b = ends)\nzones = %d\n", m->nZones);
     for (int i = 0; i < m->nZones; i++) {
         const MeshZone *z = &m->zone[i];

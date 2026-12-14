@@ -117,6 +117,7 @@ typedef struct {
     bool   locPicked;       /* the point in the fluid (locationInMesh) chosen by hand: loc, else worked out    */
     double loc[3];
     int    meshProcs;       /* snappyHexMesh on this many processes (decomposePar, -parallel, reconstructParMesh); 0, 1 serial */
+    int    improve;         /* snappy: passes after Generate's own when checkMesh fails (meshimprove.h); 0 none. Not in the signature */
     int    surfRemesher;    /* SALOME on an STL: what remeshes coarse triangles, 0 NETGEN, 1 MMG        */
     double base;            /* base size, m                              */
     double targetPct, minPct;     /* surface sizes, % of base            */

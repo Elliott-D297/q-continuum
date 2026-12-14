@@ -553,7 +553,8 @@ static void claude_done(const Job *j)
         return;
     }
     AG.have = true;
-    ui_toast(TOAST_OK, "Claude suggests %d change%s (Mesh > Generate)", AG.r.nOk, AG.r.nOk == 1 ? "" : "s");
+    if (AG.r.nOk) ui_toast(TOAST_OK, "Claude suggests %d change%s (Mesh > Generate)", AG.r.nOk, AG.r.nOk == 1 ? "" : "s");
+    else ui_toast(TOAST_OK, "Claude suggests no changes: its summary under Mesh > Generate says why");
 }
 
 static void try_agent(Case *c)

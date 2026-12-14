@@ -1,0 +1,53 @@
+# The mesh setup review (2026-12-14, docs/MESH_SETUP_PLAN.md M6): a prism layer stack thicker than its wall cells is
+# flagged in Mesh settings with what was measured (an intake: 3.1 cells left 1213 illegal faces, 0.8 none), and "Hold it
+# to one wall cell" keeps the first layer with fewer layers. After Generate, the Quality tab says how many of the layers
+# asked for grew, and has Improve the mesh.
+budget p95 80 max 900
+shell python3 "$QC_TESTS/tools/gen_mini_intake.py" $SB/ws/mini.stl && mkdir -p $SB/ws/sh/system && printf 'FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }\napplication simpleFoam;\nstartTime 0;\nendTime 10;\ndeltaT 1;\nwriteControl timeStep;\nwriteInterval 10;\n' > $SB/ws/sh/system/controlDict
+open $SB/ws/sh
+click nav:mesh
+wait-until page Mesh
+click text:STL mesher
+wait 5
+click stl-path
+enter $SB/ws/mini.stl
+wait 10
+click stl-next
+wait 3
+click stl-next
+wait 5
+click stl-name-kinds
+wait 5
+click stl-next
+wait 5
+click stl-nl
+key A ctrl
+enter 10
+wait 3
+click stl-pt
+key A ctrl
+enter 300
+wait 3
+assert text Prism layers on the walls
+wheel -8 text:Prism layers on the walls
+wait 1
+assert text Thicker than its wall cells
+screenshot $OUT/1_thick.png
+click stl-hold-stack
+wait 3
+screenshot $OUT/2_held.png
+assert log mesher/mesher.ini prism_layers = 5
+click stl-next
+wait 5
+click stl-gen
+wait-until job running timeout 20
+wait-until job finished timeout 900
+wait-until job idle timeout 60
+wait 3
+click text:Quality
+wait 4
+wheel -5 text:Every check passed
+wait 1
+assert text layers asked for grew
+assert text Improve the quality
+screenshot $OUT/3_quality.png

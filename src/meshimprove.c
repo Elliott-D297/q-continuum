@@ -162,6 +162,9 @@ static void stack_of(const MeshCfg *m, double *total, double *first)
 }
 
 /* layers keeping the first one, as many as fit in S cells (one, thinned to S, when even one doesn't) */
+static bool hold_stack(MeshCfg *m, double h, double S);
+bool mi_hold_stack(MeshCfg *m, double h, double S) { return hold_stack(m, h, S); }
+
 static bool hold_stack(MeshCfg *m, double h, double S)
 {
     double T0, f1, r = m->stretch > 1.0001 ? m->stretch : 1.0001;

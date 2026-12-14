@@ -555,6 +555,12 @@ static void snappy_jobs(Case *c, MeshOverrides *ov, bool layersOnly)
                     "foamDictionary system/snappyHexMeshDict.qc-layers -entry castellatedMesh -set false > /dev/null && "
                     "foamDictionary system/snappyHexMeshDict.qc-layers -entry snap -set false > /dev/null && "
                     "foamDictionary system/snappyHexMeshDict.qc-layers -entry addLayers -set true > /dev/null || exit 1\n");
+        /* the layer stage holds boundary faces to checkMesh's skewness (4; OpenFOAM's default lets them reach 20): on the user's
+           intake its 5 skewed faces came from there, and holding them cost nothing (Mesh OK, the same layers; docs/MESH_SETUP_PLAN.md
+           M5). Not over the user's own value */
+        if (!mo_get(ov, "system/meshQualityDict", "maxBoundarySkewness") && !mo_get(ov, "system/snappyHexMeshDict", "meshQualityControls/maxBoundarySkewness"))
+            str_cat(&o, "{ foamDictionary system/snappyHexMeshDict.qc-layers -entry meshQualityControls/maxBoundarySkewness -set 4 > /dev/null 2>&1 || "
+                        "foamDictionary system/snappyHexMeshDict.qc-layers -entry meshQualityControls/maxBoundarySkewness -add 4 > /dev/null; } || exit 1\n");
         snappy_run(&o, "system/snappyHexMeshDict.qc-layers", extra, np, false, true);   /* on the snap stage's processor* */
         char title[96]; snprintf(title, sizeof title, "snappyHexMesh: prism layers%s", np_s);
         job_add(A.cj, "snappyLayers", title, o.s, "log.snappyLayers", false);
@@ -1997,7 +2003,7 @@ static float prism_section(float x, float y, float w)
     bool none = salome_mesher() && !salome_layers(m);
     y += section_head(x, y, w, "Prism layers", m->twoD ? "Thin cells along the walls, for the [[boundary-layer]]: in 2-D they follow the profile's outline."
                                                       : "Thin [[prism-layers|cells stacked on the walls]], for the [[boundary-layer]].");
-    Rectangle cr = prop_row(x, &y, w, "Prism layer mesher", NULL, 24);
+    Rectangle cr = prop_row(x, &y, w, "Prism layers on the walls", NULL, 24);
     if (ui_switch(ui_id("stl-prism"), cr.x, cr.y + 2, &m->prism)) sm_save_cfg();
     if (!m->prism) return y - y0;
     if (none) {                                           /* SALOME 3-D on the STL's triangles: viscous layers need CAD faces */
@@ -2051,6 +2057,30 @@ static float prism_section(float x, float y, float w)
         pl_fmt_ui(t2, sizeof t2, "snappyHexMesh sizes them to the %s surface cells: where the surface is refined further (curvature, the "
                   "minimum size) they thin with its cells, and can break off where the size steps (Even surface cells holds them).", hl);
     y += note(x, y + 4, w, t2);
+    /* a stack thicker than its wall cell folds (measured on the user's intake, 2026-12-14, docs/MESH_SETUP_PLAN.md):
+       say so before Generate, with the change that mends it */
+    if (m->mesher == MESHER_SNAPPY && !m->twoD && h > 0 && Tm > 1.05 * h) {
+        char d[600];
+        pl_fmt_ui(d, sizeof d, "The stack is %.2g wall cells thick (the cells %s). Thicker than one cell, snappyHexMesh's layers fold at "
+                  "corners and the mesh fails checkMesh: on an intake, 3.1 cells left 1213 illegal faces, 1.25 cells 11, 1.0 one, "
+                  "0.8 none. Holding it to one wall cell keeps the first layer (and so y+) with fewer layers.", Tm / h, hl);
+        float ch = callout_height(w, "Thicker than its wall cells", d);
+        callout((Rectangle){ x, y + 4, w, ch }, TOAST_WARN, ICON_TRIANGLE_ALERT, "Thicker than its wall cells", d);
+        y += ch + 12;
+        float hw = ui_button_width(ICON_LAYERS, "Hold it to one wall cell");
+        if (ui_button(ui_id("stl-hold-stack"), (Rectangle){ x, y, hw, 32 }, ICON_LAYERS, "Hold it to one wall cell", BTN_SECONDARY)) {
+            MeshCfg t = *m;
+            if (mi_hold_stack(&t, h, 1.0)) {
+                char was[64]; snprintf(was, sizeof was, "%d layers, %g %%", m->layers, m->prismPct);
+                m->layers = t.layers; m->stretch = t.stretch; m->prismPct = t.prismPct;
+                sm_save_cfg();
+                ui_toast(TOAST_OK, "Held to one wall cell: %d layer%s, stretching %.3g, %.3g %% of the base (was %s)", m->layers,
+                         m->layers == 1 ? "" : "s", m->stretch, m->prismPct, was);
+            }
+        }
+        ui_tooltip((Rectangle){ x, y, hw, 32 }, "The same first layer, as many layers as fit in one wall cell (growing faster if the outer one would be too thin)");
+        y += 44;
+    }
     Working wk; wk_layer_stack(&wk, Tm, m->layers, r, h);
     y += teach_working("stl-wk-layers", x, y, w, &wk);
     /* the first layer from y+, for the flow this part will see: the Calculators dialog, sent back here */

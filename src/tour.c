@@ -256,7 +256,7 @@ static const Step MESH_STEPS[] = {
       "Step 4, Mesh settings. Everything is sized from the base size (the largest cells), as in STAR-CCM+:\n\n"
       "- Coarse / Medium / Fine doubles or halves the base size. Medium here is 10 mm: 10 cells across the duct.\n"
       "- The line under it says how many cells that makes along the part and in all: watch it while you change things.\n"
-      "- Prism layer mesher: 3 layers on the walls, stretching 1.2 (each 20 % thicker than the one under it). The note under "
+      "- Prism layers on the walls: 3 layers on the walls, stretching 1.2 (each 20 % thicker than the one under it). The note under "
       "them gives the first layer's thickness: compare it with the y+ sum a few steps back.\n\n"
       "Try Fine with Try it and see the cell count go up about eight times (twice in each direction).",
       ST(3), EX(MESH_EX_DUCT) },

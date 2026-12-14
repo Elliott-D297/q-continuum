@@ -207,6 +207,10 @@ to a claude agent". What changed in the loop above:
   CLI reported. `QC_CLAUDE` points at another binary (journey `t_mesh_agent` uses `tests/tools/fake_claude.sh`, which
   also checks it is called read-only).
 
+**The layer stage's boundary skewness by default (M5).** Generate's layer stage holds boundary faces to skewness 4
+(OpenFOAM lets them reach 20; checkMesh flags over 4), unless the user set it. A plain Generate of the user's intake:
+before, 1 failed check (5 skewed faces, 8.96); now Mesh OK, 3.69, the same layers and cells.
+
 **On the user's intake** (a copy), improve_passes 3, 2026-12-14:
 
 | Round | Pass | Change | Result |

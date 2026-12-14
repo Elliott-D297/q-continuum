@@ -99,3 +99,29 @@ intake for the first time. Fix what is small and clear; list the rest here for t
   - a put-back left `mesher/written` (the record of what Generate wrote) behind, so the next Generate took the put-back
     dictionaries for hand edits ("Kept 1 hand edit ... maxNonOrtho"): it is now kept and put back with the best;
   - the closing words are now saved with the record.
+- 2026-12-14: the "strict" rule (snappy's illegal faces not counted on passes with tightened limits) was wrong: on the
+  mini intake it called a pass clean that was the same mesh as the failing Generate. Replaced by counting snappy's
+  defects only (its non-orthogonality and skewness counts follow its own limits; checkMesh's numbers judge those) and
+  clean = checkMesh OK, no defects, nothing over 70°. Committed ee1d1e9 (M1-M4, M8).
+- 2026-12-14: Ask Claude for real on the intake copy (24 s, $0.44, 10 turns): it read the brief, the logs and the record;
+  its one Bash call was denied (read-only holds). It advised no changes: Mesh OK, 55.0°, the layer grown on 99.8 % of the
+  walls, and the 50° limit already tried twice for almost nothing.
+- 2026-12-14 M5: the layer stage now holds boundary faces to skewness 4 by default (`snappyHexMeshDict.qc-layers`; not
+  over the user's own value, not the snap stage, whose fit to the surface it could cost). A plain Generate of the user's
+  intake (16 processes, Improve off): before, 5 skewed faces (8.96) and 1 failed check; now **Mesh OK**, skewness 3.69,
+  the same layers (99.3 to 100 % per wall) and cells (2.00 M), 116 s either way. (`foamDictionary -add` won't replace
+  a key an earlier call expanded from `#include`: `-set`, else `-add`.)
+- 2026-12-14 M6, the setup review (every STL mesher step on the mini intake at 1440x900, the new parts at 1920x1080@1.5
+  too). Fixed:
+  1. the layers switch read "Prism layer mesher": now "Prism layers on the walls";
+  2. Mesh settings warn when the layer stack is thicker than its wall cells, with the measured numbers, and **Hold it to
+     one wall cell** (the first layer kept, `mi_hold_stack`). Mini intake, 10 layers at 300 %: 5 layers, 98.6 %;
+     Generate then Mesh OK at 47.8°, where the thick stack gave 72.4°;
+  3. the Quality tab says how many of the layers asked for grew (log.snappyLayers) and has Improve the mesh / Improve the
+     quality.
+
+  Journey `t_mesh_stack_hold`. Seen and left for the user to decide:
+  - after the STL loads, the page's step bar says "Set the boundaries" while the mesher's own next step is Flow (two step
+    lists);
+  - the slice view's patch legend is cut at one line (the mini intake's outlets don't show);
+  - Ask Claude's "no changes" answer leaves only Dismiss: a "Run the case" next to it may be clearer.

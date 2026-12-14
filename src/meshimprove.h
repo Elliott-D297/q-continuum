@@ -95,6 +95,11 @@ void mi_flagged_free(MiFlagged *f);
 typedef struct { double c[3]; double r; int n; } MiCluster;
 int  mi_clusters(const MiFlagged *f, double link, MiCluster *out, int cap);
 
+/* the layer stack held to S wall cells (h: the wall cell as written), the first layer kept: fewer layers, growing faster
+   if the outer one would be under LAYER_OUTER_MIN of the cell; one layer S thick when even one doesn't fit. false: it is
+   that thin already */
+bool mi_hold_stack(MeshCfg *m, double h, double S);
+
 /* the next change from the best pass so far, made on its settings m (changed in place) and overrides ov (changed in place:
    save them). h: the layered walls' surface cell as written (mesher_layer_cell); even: the layered walls' surface cells
    are one size as written (kept so, so the snapped mesh still fits a layers-only pass). spent: MI_* bits not to use again.

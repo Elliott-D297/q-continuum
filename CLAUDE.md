@@ -2,7 +2,11 @@
 
 A desktop GUI for OpenFOAM v2606 in C and raylib (LCARS-styled), run on Ubuntu under WSL2.
 
-**Ongoing work (2026-11-26): the improvement plan and CalculiX parity.** Read `docs/IMPROVEMENT_PLAN.md` first: the
+**Ongoing work (2026-12-13): engine simulations** (OpenFOAM, then CalculiX). Read `docs/ENGINE_PLAN.md` first: the
+request, decisions (one step at a time with the user's OK; offer the push after each), steps with their state and a
+progress log. Keep its log current. `docs/ENGINE_GUIDE.md` holds each step's hand-worked check. Branch `engine-sims`.
+
+**Done: the improvement plan and CalculiX parity (2026-11-26 to 11-30).** Read `docs/IMPROVEMENT_PLAN.md` first: the
 request, decisions (push as each step lands; all CalculiX analysis types), steps with their state and a progress log.
 Keep its log current. The whole plan was asked for at once (no per-step approval).
 

@@ -846,7 +846,7 @@ void mesher_defaults(MeshCfg *m, const Stl *s)
     m->twoD = false; m->normal2D = s ? stl_thin_axis(s) : 2;
     m->mesher = MESHER_SNAPPY;
     m->curvature = 36; m->surfGrowth = 1.3; m->volGrowth = 1.2; m->featureAngle = 30;
-    m->prism = true; m->layers = 3; m->stretch = 1.2; m->evenLayers = -1; m->improve = 4;
+    m->prism = true; m->layers = 3; m->stretch = 1.2; m->evenLayers = -1; m->layerWrap = true; m->improve = 4;
     m->maxNonOrtho = 65; m->maxSkew = 4;
     mesher_size_defaults(m, s, s ? stl_thickness(s) : 0);
 }
@@ -968,6 +968,7 @@ static bool mesher_load_file(const char *p, MeshCfg *m)
     m->layers = (int)ini_num(ini, "prism_layers", m->layers);
     m->prismPct = ini_num(ini, "prism_thickness_pct", m->prismPct); m->stretch = ini_num(ini, "prism_stretching", m->stretch);
     m->evenLayers = (int)ini_num(ini, "prism_even_surface", -1);
+    m->layerWrap = ini_num(ini, "prism_layer_by_layer", 0) != 0;      /* a case from before it: as its mesh was made */
     m->maxNonOrtho = ini_num(ini, "max_non_ortho", 65); m->maxSkew = ini_num(ini, "max_skewness", 4);
     {   double v[3]; char w[128] = ""; ini_str(ini, "location_in_mesh", w, sizeof w);
         m->locPicked = sscanf(w, "%lf %lf %lf", &v[0], &v[1], &v[2]) == 3 && isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
@@ -1028,6 +1029,8 @@ static void cfg_text(const MeshCfg *m, Str *bp, bool sig)
     str_catf(&b, "base_size = %.6g\ntarget_size_pct = %g\nmin_size_pct = %g\ncurvature_points = %g\nsurface_growth = %g\nvolume_growth = %g\nfeature_angle = %g\n",
              m->base, m->targetPct, m->minPct, m->curvature, m->surfGrowth, m->volGrowth, m->featureAngle);
     str_catf(&b, "prism_layers_on = %d\nprism_layers = %d\nprism_thickness_pct = %g\nprism_stretching = %g\n", m->prism, m->layers, m->prismPct, m->stretch);
+    if (m->layerWrap)                                      /* only when on: older meshes stay current */
+        str_cat(&b, "# the layers grown one at a time and carried round sharp edges, so they run on round the part (snappyHexMesh, 3-D)\nprism_layer_by_layer = 1\n");
     if (m->evenLayers >= 0)                                /* not written while it follows the kind of mesh: older meshes stay current */
         str_catf(&b, "# the layered walls' surface cells all the minimum size, so the layers don't break where the size steps\nprism_even_surface = %d\n", m->evenLayers);
     str_catf(&b, "max_non_ortho = %g\nmax_skewness = %g\n", m->maxNonOrtho, m->maxSkew);
@@ -1097,7 +1100,7 @@ bool mesher_preset_apply(const char *dir, const char *name, MeshCfg *m, const St
     m->mesher = t.mesher; m->remesh = t.remesh; m->polyConvert = t.polyConvert; m->gmshAlgo = t.gmshAlgo; m->surfRemesher = t.surfRemesher;
     m->targetPct = t.targetPct; m->minPct = t.minPct; m->curvature = t.curvature; m->surfGrowth = t.surfGrowth; m->volGrowth = t.volGrowth;
     m->featureAngle = t.featureAngle; m->prism = t.prism; m->layers = t.layers; m->prismPct = t.prismPct; m->stretch = t.stretch;
-    m->evenLayers = t.evenLayers; m->maxNonOrtho = t.maxNonOrtho; m->maxSkew = t.maxSkew; m->meshProcs = t.meshProcs;
+    m->evenLayers = t.evenLayers; m->layerWrap = t.layerWrap; m->maxNonOrtho = t.maxNonOrtho; m->maxSkew = t.maxSkew; m->meshProcs = t.meshProcs;
     if (t.domain == m->domain) { m->up = t.up; m->down = t.down; m->side = t.side; m->top = t.top; m->below = t.below; }   /* the tunnel, in reference lengths */
     return true;
 }
@@ -1219,6 +1222,8 @@ bool mesher_even_layers(const MeshCfg *m)
        ones and broke at every step; even: 9.3 of 10 layers (was 9.1), 0 illegal faces (31), +18 % cells */
     return m->mesher == MESHER_SNAPPY && m->prism && m->layers > 0 && (m->evenLayers < 0 ? (m->twoD || m->evenAuto) : m->evenLayers == 1);
 }
+
+bool mesher_wrap_layers(const MeshCfg *m) { return m->layerWrap && m->mesher == MESHER_SNAPPY && !m->twoD && m->prism && m->layers > 0; }
 
 void mesher_resolve_even(MeshCfg *m, const Stl *s)
 {
@@ -2142,6 +2147,15 @@ static bool write_snappy(const char *casePath, const MeshCfg *m, const Stl *s, c
     str_cat(&b, "snapControls\n{\n    nSmoothPatch 3;\n    tolerance 2.0;\n    nSolveIter 50;\n    nRelaxIter 5;\n    nFeatureSnapIter 10;\n"
                 "    implicitFeatureSnap false;\n    explicitFeatureSnap true;\n    multiRegionFeatureSnap false;\n}\n\n");
     double outer, rel = mesher_layer_rel(m, &outer);
+    /* carried round sharp edges: snappy stops a layer where the wall turns by more than layerTerminationAngle (half of featureAngle:
+       65 degrees), and gives up the whole stack where any of it fails. Grown one at a time (nOuterIter) a place that can't take the
+       fifth keeps four. Measured on the user's manifold (2026-12-16, docs/CALCULATORS.md): every layer at the sharp corners on 13 %
+       before, 70 to 88 % with it; the limits never relaxed (nRelaxedIter = nLayerIter), which
+       keeps every face under checkMesh's 70 degrees at no cost to the layers. minThickness 0.1 of the cell holds for each layer on its own
+       then: thinner ones are left off everywhere alike, where forcing them (0.0005) broke the stack in places and left 86-degree faces */
+    bool wrap = mesher_wrap_layers(m);
+    char wrapTxt[200] = "";
+    if (wrap) snprintf(wrapTxt, sizeof wrapTxt, "    // one layer at a time, and round sharp edges\n    nOuterIter %d;\n    layerTerminationAngle -180;\n    mergePatchFacesAngle 45;\n", m->layers);
     str_catf(&b, "addLayersControls\n{\n    // asked: total thickness %g %% of base = %g m. Sizes here are relative to the surface cell (%g m at the target\n"
                  "    // size): the outer layer %.3g of it (held between %g and %g, or the cells next to it fail the quality checks),\n"
                  "    // so %.3g in all. Where the surface is refined further (curvature, minimum size) the layers thin with its cells.\n"
@@ -2150,14 +2164,14 @@ static bool write_snappy(const char *casePath, const MeshCfg *m, const Stl *s, c
     for (int r = 0; r < s->nRegions; r++)
         if (s->reg[r].type == BT_WALL && mesher_region_meshed(m, s, r)) str_catf(&b, "        %s { nSurfaceLayers %d; }\n", s->reg[r].name, m->layers);
     if (m->domain == DOMAIN_EXTERNAL && m->ground) str_catf(&b, "        ground { nSurfaceLayers %d; }\n", m->layers);
-    str_catf(&b, "    }\n    expansionRatio %g;\n    finalLayerThickness %.4g;\n    minThickness %.4g;\n    nGrow 0;\n    featureAngle 130;\n    slipFeatureAngle 30;\n"
+    str_catf(&b, "    }\n    expansionRatio %g;\n    finalLayerThickness %.4g;\n    minThickness %.4g;\n    nGrow 0;\n    featureAngle %d;\n    slipFeatureAngle 30;\n"
                  "    nRelaxIter 3;\n    nSmoothSurfaceNormals 1;\n    nSmoothNormals 3;\n    nSmoothThickness 10;\n    maxFaceThicknessRatio 0.5;\n"
                  "    maxThicknessToMedialRatio 0.3;\n    minMedialAxisAngle 90;\n    nBufferCellsNoExtrude 0;\n"
                  /* 50 iterations at ~40 s each on 300 k cells: the flange's corners kept a few faces failing to the end,
                     for 85 % of the layers in 195 s; 15 (relaxed after 5) gave 86 % in 107 s */
-                 "    nLayerIter 15;\n    nRelaxedIter 5;\n}\n\n"
+                 "    nLayerIter 15;\n    nRelaxedIter %d;\n%s}\n\n"
                  "meshQualityControls\n{\n    #include \"meshQualityDict\"\n    nSmoothScale 4;\n    errorReduction 0.75;\n    relaxed\n    {\n        maxNonOrtho 75;\n    }\n}\n\nmergeTolerance 1e-6;\n",
-             m->stretch, outer, rel * 0.1);
+             m->stretch, outer, wrap ? 0.1 : rel * 0.1, wrap ? 180 : 130, wrap ? 15 : 5, wrapTxt);
     ok = ok && put_dict(casePath, "system/snappyHexMeshDict", b.s, err, cap);
     /* ---- 2-D: extrudeMesh makes one cell of the slab's front face (the meshed 3-D slab is copied to .qc-slab first) */
     if (n2 >= 0 && ok) {

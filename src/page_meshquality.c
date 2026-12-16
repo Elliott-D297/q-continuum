@@ -531,25 +531,11 @@ static float explainer(Case *c, float x, float y, float w)
     return y - y0 + 6;
 }
 
-/* the prism layers snappyHexMesh grew (its layer stage's table), and Improve the mesh from here (mesh setup plan M6) */
-static float layers_and_improve(Case *c, float x, float y, float w)
+/* Improve the mesh from here (mesh setup plan M6) */
+static float improve_button(Case *c, float x, float y, float w)
 {
+    (void)w;
     float y0 = y;
-    char p[PL_PATH]; pl_join(p, sizeof p, c->s.path, "log.snappyLayers");
-    char *t = pl_read_file(p, NULL);
-    double asked = 0, grown = 0;
-    if (t && mi_layer_cover(t, &asked, &grown) && asked > 0) {
-        double pct = 100 * grown / asked;
-        char d[400];
-        pl_fmt_ui(d, sizeof d, "%.2g of the %.0f layers asked for grew, on average over the layered walls (%.0f %%; log.snappyLayers). %s",
-                  grown, asked, pct, pct >= 90 ? "Where they didn't, the wall's first cell is the surface cell: y+ is higher there."
-                                               : "Where they didn't, the wall's first cell is the surface cell and y+ is far from what was "
-                                                 "planned: Improve the mesh tries a thinner stack, which grows more fully.");
-        float ch = callout_height(w, "Prism layers", d);
-        callout((Rectangle){ x, y, w, ch }, pct >= 90 ? TOAST_INFO : TOAST_WARN, ICON_LAYERS, "Prism layers", d);
-        y += ch + 14;
-    }
-    free(t);
     MeshCfg m; double h; bool even;
     if (!A.cj->active && !meshimp_busy(c->s.path) && stlmesh_improve_cfg(c, &m, &h, &even)) {
         bool fails = !meshimp_ok(c->s.path) || CM.nFail > 0;
@@ -610,7 +596,8 @@ float page_meshquality(Case *c, float x, float y, float w)
             y += ch + 14;
         }
     }
-    if (CM.have) y += layers_and_improve(c, x, y, w);
+    if (CM.have) y += improve_button(c, x, y, w);
+    y += layercheck_section(c, x, y, w);
     y += 10;
     if (CM.have || c->s.meshed) y += explainer(c, x, y, w) + 10;
     y += salome_report(c, x, y, w) + 10;

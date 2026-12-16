@@ -10,6 +10,7 @@
 #include "rlgl.h"
 #include "xsection.h"
 #include "stlmesh.h"
+#include "layercheck.h"
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -28,6 +29,7 @@ static struct {
     float    lastW, lastH;
     bool     dragging; Vector2 dragFrom; float dragCu, dragCv;
     bool     edges;
+    bool     layers; const LayerCheck *lc;   /* the prism layers coloured, and the check they are from (NULL: none, or reading) */
     int      hoverPoly;
     int      fitMode;                   /* the next fit: 0 automatic, 1 whole domain, 2 walls */
     /* a 3-D mesh: the cut */
@@ -310,6 +312,8 @@ static void fit(float w, float h, int mode)
     V.fitted = true; V.dirty = true;
 }
 
+void xsection_layers(bool on) { V.layers = on; V.dirty = true; }
+
 static void redraw(Rectangle r)
 {
     float s = ui_scale();
@@ -347,6 +351,8 @@ static void redraw(Rectangle r)
         if (maxx < 0 || minx > w || maxy < 0 || miny > h) continue;
         Color col = base;
         if (x->val && x->cell[p] < x->nCells) col = turbo((x->val[x->cell[p]] - x->vmin) / range);
+        else if (V.lc && x->cell[p] < V.lc->nCells && V.lc->cellLayer[x->cell[p]])         /* every other layer lighter: they can be counted */
+            col = ui_mix(base, TH.ok, V.lc->cellLayer[x->cell[p]] % 2 ? 0.75f : 0.45f);
         Vector2 o = { PX(x->u[a]), PY(x->v[a]) };
         for (int i = a + 1; i + 1 < e; i++)
             DrawTriangle(o, (Vector2){ PX(x->u[i]), PY(x->v[i]) }, (Vector2){ PX(x->u[i + 1]), PY(x->v[i + 1]) }, col);
@@ -359,10 +365,16 @@ static void redraw(Rectangle r)
     /* the patches, thick and coloured */
     for (int i = 0; i < x->nSeg; i++) {
         float *g = &x->seg[i * 4];
-        DrawLineEx((Vector2){ PX(g[0]), PY(g[1]) }, (Vector2){ PX(g[2]), PY(g[3]) }, 2.5f * s, TH.series[x->segPatch[i] % 10]);
+        Color sc = TH.series[x->segPatch[i] % 10];
+        if (V.lc) {                                        /* the wall itself: none red, some amber, all green */
+            long f = x->segFace[i] - V.lc->nInternal; int n = f >= 0 && f < V.lc->nBnd ? V.lc->layers[f] : LC_NOT_WALL, asked = V.lc->asked;
+            for (int q = 0; q < V.lc->nPatch; q++) if (!strcmp(V.lc->p[q].name, x->patch[x->segPatch[i]])) asked = V.lc->p[q].asked;
+            sc = n == LC_NOT_WALL ? TH.text3 : layercheck_color(n, asked);
+        }
+        DrawLineEx((Vector2){ PX(g[0]), PY(g[1]) }, (Vector2){ PX(g[2]), PY(g[3]) }, (V.lc ? 4.f : 2.5f) * s, sc);
     }
     /* the STL's own outline on top: its real shape, dark under a light rim so it reads over any colour */
-    for (int pass = 0; pass < 2; pass++)
+    for (int pass = 0; pass < 2 && !V.lc; pass++)            /* (it would cover the wall's layer colours) */
         for (int i = 0; i < SO.nSeg; i++) {
             float *g = &SO.seg[i * 4];
             DrawLineEx((Vector2){ PX(g[0]), PY(g[1]) }, (Vector2){ PX(g[2]), PY(g[3]) }, (pass ? 1.4f : 3.6f) * s,
@@ -395,6 +407,12 @@ float xsection_panel(Rectangle r, Case *c, bool compact)
         outline_update(c, &V.X);
         if (ax != SO.axis || pos != SO.pos || mt != SO.mt || n != SO.nSeg) V.dirty = true;
     }
+    {   /* the layers over it: the main mesh's check, and only while it is of the mesh drawn */
+        const char *why = NULL;
+        const LayerCheck *lc = V.layers && !compact && V.X.ok && !c->region[0] ? layercheck_get(c, &why) : NULL;
+        if (lc && (lc->asked < 1 || lc->nCells != V.X.nCells)) lc = NULL;
+        if (lc != V.lc) { V.lc = lc; V.dirty = true; }
+    }
     XSection *x = &V.X;
     float y0 = r.y;
     if (!x->ok) {
@@ -419,6 +437,11 @@ float xsection_panel(Rectangle r, Case *c, bool compact)
     if (!compact) {
         if (ui_checkbox(ui_id("xs-edges"), (Rectangle){ bx, cy + 4, 110, 24 }, &V.edges, "Cell edges")) V.dirty = true;
         bx += 124;
+        if (!c->region[0]) {
+            if (ui_checkbox(ui_id("xs-layers"), (Rectangle){ bx, cy + 4, 120, 24 }, &V.layers, "Prism layers")) V.dirty = true;
+            ui_tooltip((Rectangle){ bx, cy + 4, 120, 24 }, "Colour the prism layers green and the walls by how many stand on them: red none, amber some, green all");
+            bx += 134;
+        }
         float lo[2], hi[2];
         if (walls_box(lo, hi)) {
             float bw = ui_button_width(NULL, "Walls");
@@ -520,6 +543,7 @@ float xsection_panel(Rectangle r, Case *c, bool compact)
         int cell = x->cell[V.hoverPoly];
         char t[120];
         if (x->val && cell < x->nCells) snprintf(t, sizeof t, "cell %d   %s = %.5g", cell, x->field, x->val[cell]);
+        else if (V.lc && cell < V.lc->nCells && V.lc->cellLayer[cell]) snprintf(t, sizeof t, "cell %d   prism layer %d from the wall", cell, V.lc->cellLayer[cell]);
         else snprintf(t, sizeof t, "cell %d", cell);
         Vector2 m = ui_mouse();
         float tw = ui_text_w(F_MONO, 12, t) + 20;
@@ -532,9 +556,9 @@ float xsection_panel(Rectangle r, Case *c, bool compact)
     float ly = view.y + view.height + 8, lx = r.x;
     for (int i = 0; i < x->nPatch; i++) {
         if (!strcmp(x->ptype[i], "empty")) continue;
-        Color col = TH.series[i % 10];
+        Color col = V.lc ? TH.text3 : TH.series[i % 10];
         float tw = ui_text_w(F_MONO, 12, x->patch[i]);
-        if (lx + tw + 24 > r.x + r.width - (x->val ? 230 : 0)) break;
+        if (lx + tw + 24 > r.x + r.width - (x->val || V.lc ? 230 : 0)) break;
         DrawRectangleRec((Rectangle){ lx, ly + 7, 14, 4 }, col);
         ui_text(F_MONO, 12, x->patch[i], lx + 19, ly, TH.text2);
         lx += tw + 34;
@@ -546,6 +570,7 @@ float xsection_panel(Rectangle r, Case *c, bool compact)
         ui_text(F_MONO, 11, a, gx, ly + 13, TH.text3);
         ui_text(F_MONO, 11, b, gx + gw - ui_text_w(F_MONO, 11, b), ly + 13, TH.text3);
     }
+    else if (V.lc) layercheck_scale(r.x + r.width - 220, ly - 2, 220, V.lc->asked);
     if (!compact) ui_tooltip(view, "Wheel: zoom   Drag: pan   Double-click: fit");
     else ui_tooltip(view, "Open the cross section on the Mesh page");
     return r.y + r.height - y0;

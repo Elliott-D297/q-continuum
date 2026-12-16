@@ -1633,6 +1633,7 @@ static void frame(void)
     PROF("jobs");
     meshimp_tick();
     yfix_tick();
+    yplus_tick();
     coupling_frame(now);
     PROF("coupling");
     queue_tick(now);

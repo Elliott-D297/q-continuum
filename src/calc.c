@@ -64,6 +64,8 @@ int calc_layers_to_total(double h1, double r, double T, double *total)
 }
 
 /* ---------------------------------------------------------------- wall spacing */
+double calc_yplus_of(const CalcWallOut *o, double h) { return o->nu > 0 && h > 0 ? 0.5 * h * o->utau / o->nu : 0; }
+
 bool calc_wall(const CalcWallIn *in, CalcWallOut *o, Working *wk)
 {
     memset(o, 0, sizeof *o);

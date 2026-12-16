@@ -13,6 +13,7 @@
 #include "app.h"
 #include "simsetup.h"
 #include "wallyplus.h"
+#include "yplus.h"
 #include "page_run_int.h"
 
 enum { YF_IDLE = 0, YF_STOPPING, YF_REMESH, YF_MESHING, YF_RUN };
@@ -43,6 +44,10 @@ static bool yf_plan(Case *c, YfPlan *p)
     p->hOld = lay && first > 0 ? first : cell;
     if (!p->resolved && p->avg < 30 && p->avg <= 2 && p->max <= 5 && setup_can_resolve_walls(c)) { p->switchWalls = true; return true; }
     p->hNew = wp_rescale(p->hOld, p->avg, p->max, p->target, p->resolved);
+    /* better: each wall's friction velocity from its y+ and the cells the mesh really has there (page_yplus.c), not the height the
+       settings ask for: bare walls' thick cells raised the mean y+ and asked for ever thinner layers */
+    const YplusNow *o = yplus_now(c);
+    if (o && o->measured && o->lc && !o->g.noLog && o->want > 0) { p->hOld = o->lc->firstMed; p->hNew = o->want; }
     return p->hNew > 0 && stlmesh_plan_wall_layers(c, p->hNew, &p->lp);   /* (refines the walls' cells when the layers need it) */
 }
 
@@ -102,7 +107,7 @@ float yfix_band(Case *c, Rectangle r)
     if (ui_button(ui_id("yfix-go"), (Rectangle){ r.x + 42, r.y + h - 44, gw, 34 }, ICON_LAYERS, go, BTN_PRIMARY)) {
         WallLayerPlan lp; memset(&lp, 0, sizeof lp);
         if (!p.switchWalls && !stlmesh_set_wall_layers(c, p.hNew, &lp))
-            ui_toast(TOAST_WARN, "y+ fix: a first cell of %s needs more than 60 layers on the STL mesher's surface cells", len_s(p.hNew));
+            ui_toast(TOAST_WARN, "y+ fix: a first cell of %s can't be grown on the STL mesher's surface cells, even 3 levels finer", len_s(p.hNew));
         else {
             pl_strlcpy(YF.path, c->s.path, sizeof YF.path);
             YF.h = lp.first; YF.layers = lp.layers; YF.refined = lp.refined; YF.remesh = !p.switchWalls;

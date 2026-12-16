@@ -424,3 +424,92 @@ three, GCI₃₂/(r₂₁ᵖ GCI₂₁) near 1 says the meshes are in the asympt
 range) fine enough; ≤ 10 % close; above, or diverging (R > 1), refine. Oscillating convergence (R < 0) uses |ε₃₂/ε₂₁|
 and says to watch more meshes. The sizes come from each variant's own cell count (2-D when the mesh has an empty or wedge
 patch), else from the refinement factors.
+
+## Prism layer check (2026-12-15)
+
+`layercheck.c` (core, `test_layercheck`), `page_layercheck.c` (Mesh > Quality), colours in Mesh > View (`mv-by`, `xs-layers`).
+Journey `t_layer_check`.
+
+It walks from every wall face through the layer cells, opposite face to opposite face, and counts them. Which cells are
+layers: the cellSet `addedCells` the layer stage now writes (`writeFlags (layerSets)`; on several processes
+`reconstructPar -constant -no-fields` brings it over, `reconstructParMesh` leaves it behind); for a serial mesh from before
+that, the cells past the kept snapped mesh's count (snappy adds them at the end); else their shape (flat, growing away from
+the wall). On the manifold below it counts 263136 cells, the number snappy says it added, and each patch's mean agrees with
+its log.
+
+Measured on a manifold (163741 wall faces, cells 2.5 to 0.625 mm, the layer stage alone on one snapped mesh; first layer and
+stack over the wall cell; all passed checkMesh):
+
+| Layers x growth | First | Stack | Wall with every layer | Wall with none |
+|---|---|---|---|---|
+| 10 x 1.5 | 0.008 | 0.88 | 0.3 % | 43 % |
+| 6 x 1.5 | 0.040 | 0.83 | 64 % | 1.8 % |
+| 6 x 1.4 | 0.056 | 0.92 | 73 % | 1.3 % |
+| 7 x 1.3 | 0.062 | 1.09 | 64 % | 1.3 % |
+| 6 x 1.3 | 0.081 | 1.06 | 77 % | 0.9 % |
+| 5 x 1.2 | 0.145 | 1.08 | 87 % | 0.5 % |
+| 5 x 1.3 | 0.105 | 0.95 | 88 % | 0.5 % |
+| 6 x 1.3, even surface cells (3.74 M cells, not 1.59 M) | 0.081 | 1.06 | 92 % | 0.3 % |
+
+With 10 x 1.5, 112117 faces failed `minDeterminant` at snappy's first try. Loosening that alone (1e-9) only reached 8 % of
+the wall with every layer. One refused face also thins the layers on the faces around it, one fewer per face nearer
+(`nBufferCellsNoExtrude 0`); -1 turned the layers off altogether. So: under 0.025 of the cell Mesh settings warns before
+Generate; the fix keeps the first layer at 0.05 or more and the stack within one cell.
+
+
+### Layers that carry on round corners (2026-12-16)
+
+`MeshCfg.layerWrap`, mesher.ini `prism_layer_by_layer`, the switch "Carry the layers round corners" (on in new cases; a case
+from before keeps its old way, and its mesh stays up to date, until it is switched on or Tune the layers turns it on). The
+snappyHexMeshDict then has `layerTerminationAngle -180` (snappy ends a layer where the mesh wraps round an edge sharper than
+half the featureAngle), `featureAngle 180`, `mergePatchFacesAngle 45`, `nOuterIter` = the number of layers (grown one at a time:
+a place keeps the layers that fit, not all or none), `minThickness 0.1` (it holds for each layer on its own) and
+`nRelaxedIter 15` (the limits never relaxed, so no face ends over checkMesh's 70 degrees).
+
+The same manifold, the layer stage alone on one snapped mesh, all serial, 8 to 12 at once:
+
+| Layers x growth, outer layer | Grown | Wall with every layer | Corners with every layer | Bare | Worst non-ortho. |
+|---|---|---|---|---|---|
+| 5 x 1.3, 0.3 | together | 88.5 % | 13 % | 0.5 % | 64.5 |
+| 5 x 1.3, 0.3 | one at a time | 92.7 to 97.0 % | 62 to 76 % | 0.1 % | 76 to 84 |
+| 5 x 1.3, 0.4 | one at a time | 99.1 % | 87 % | 0.1 % | 72 |
+| 5 x 1.3, 0.4, never relaxed (what is written) | one at a time | 97.0 % | (85 % of their layers, from 42 %) | 0.1 % | 69.7 |
+| 4 x 1.3, 0.4 | one at a time | 99.2 % | 88 % | 0.1 % | 69.9 |
+| 4 x 1.5, 0.4 | one at a time | 99.2 % | 87 % | 0.1 % | 75 |
+| 6 x 1.3, 0.5 (stack 1.73 cells) | one at a time | 98.8 % | 84 % | 0.1 % | 177, fails 5 checks |
+
+(The rows differ in `minThickness` and the relaxed limit too: 0.0002 to 0.1, 65 to 75 degrees.) So `lc_limits`: together, first
+layer 0.05 of its cell or more, outer 0.3, stack up to 1; one at a time 0.12, 0.4 and 1.45. The layer stage takes about 2 to 6
+times as long. `lc_plan` finds layers within them from a first cell; every "Send to the STL mesher" uses it, refining the
+walls' cells up to 3 levels, one at a time when the machine takes those cells, else together.
+
+### Improve the mesh and Tune the layers, with the layers and the y+ (2026-12-16)
+
+After each pass the layer check counts the mesh (`ST_CHECKING`) and the pass keeps: the share of the wall with every layer, the
+bare share, the corners' layers over those asked, the y+ median and the share of the wall it suits. A mesh passing checkMesh
+beats one that fails; then `mi_layer_score` (continuity 0.65: 0.35 full + 0.25 layers grown of 5 + 0.4 corners - 2 bare; y+
+0.35), then the quality as before. Reached: every layer on 90 % of the wall, 1 % bare at most, corners 70 %; y+ suits 80 %.
+Steps: one at a time round the corners; a stack these cells take, as near the y+ as they allow; one layer fewer; and, only in a
+round the user starts, even surface cells and finer wall cells (the whole mesh again, when the memory takes it).
+Round the corners isn't tried where the thicker first layer it needs takes a resolved wall's y+ out of its band (`t_yfix`: 2.1 to
+5.9); finer wall cells give both, in a round the user starts. The y+ part of the score is half the share it suits, half how near
+the median is.
+**Tune the layers** (`mi-tune`, `lc-tune`) is the same loop with the layer stage only, on the kept snapped mesh.
+On the manifold: one pass, 88.5 to 97.0 % with every layer, corners 42 to 85 %, bare 0.5 to 0.1 %. Journey `t_layer_tune`.
+
+### The y+ helper, audited (2026-12-16)
+
+The correlations were right. What was wrong, all in `page_yplus.c` / `wallyplus.c` now:
+
+- It held a run's y+ against the first layer the *settings* ask for on the target cell. snappy sizes layers to each surface cell:
+  on the manifold the real first cells were a quarter of it. Now: the real height on each wall, from the layer check.
+- Bare walls' thick cells raised the mean y+, which asked for thinner layers, which grow worse. Now each wall's friction velocity
+  is learnt from its y+ and its cells' mean height, `u_tau = 2 y+ nu / h`, and kept as a ratio to the openings' in
+  `mesher/yplus.ini`, so it outlives the mesh and follows a change of speed or fluid.
+- The layers it sent were thinner and thicker-stacked than what grows. Now `lc_plan`'s limits; for resolved walls a thinner
+  first layer when that lets five stand (y+ 1 is the most, not the aim).
+- Flow too slow for wall functions (the first cell for y+ 50 over half the boundary layer): the helper, the calculator and the
+  mesh passes all aim at y+ 1, and say why.
+
+Also: tables by opening and by wall (Setup, Calculators, Mesh > Quality) and, in Calculators, the y+ a first cell you have gives.
+The estimate before a run still can't see a throat narrower than the openings: a run's y+ covers that.

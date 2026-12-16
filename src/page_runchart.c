@@ -7,7 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "app.h"
+#include "yplus.h"
 #include "monitor.h"
 #include "simsetup.h"
 #include "program.h"
@@ -724,6 +726,26 @@ static MonFile *mon_yplus(double *avg, double *max)
         return f;
     }
     return NULL;
+}
+
+int chart_yplus_walls(YpWallNow *o, int cap, double *at)
+{
+    double a, m; int n = 0;
+    MonFile *f = mon_yplus(&a, &m);
+    if (!f || f->nParts < 1) return 0;
+    struct stat st;
+    *at = stat(f->parts[f->nParts - 1], &st) ? 0 : (double)st.st_mtim.tv_sec + st.st_mtim.tv_nsec * 1e-9;
+    for (int k = 0; k < f->nCols && n < cap; k++) {
+        if (!pl_ends_with(f->col[k], " average")) continue;
+        YpWallNow *w = &o[n]; memset(w, 0, sizeof *w);
+        pl_strlcpy(w->name, f->col[k], sizeof w->name);
+        w->name[strlen(w->name) - strlen(" average")] = 0;
+        char mx[96]; snprintf(mx, sizeof mx, "%s max", w->name);
+        for (int j = f->n - 1; j >= 0; j--) if (!isnan(f->v[k][j])) { w->avg = f->v[k][j]; break; }
+        for (int q = 0; q < f->nCols; q++) if (!strcmp(f->col[q], mx)) for (int j = f->n - 1; j >= 0; j--) if (!isnan(f->v[q][j])) { w->max = f->v[q][j]; break; }
+        if (w->avg > 0) n++;
+    }
+    return n;
 }
 
 /* the open case's walls' y+ as last written by its yPlus function object (the run going now, or the last) */

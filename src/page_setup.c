@@ -16,6 +16,7 @@
 #include "safety.h"
 #include "simsetup.h"
 #include "wallyplus.h"
+#include "yplus.h"
 #include "foamdict.h"
 #include "precheck.h"
 #include "page_setup_int.h"
@@ -474,6 +475,26 @@ bool setup_wall_target(Case *c, double *target, bool *resolved)
     *target = sim_yplus_target(&SU.s);
     *resolved = sim_wall_treatment(&SU.s) == WT_RESOLVED;
     return true;
+}
+
+bool setup_wall_goal(Case *c, WallGoal *g)
+{
+    memset(g, 0, sizeof *g);
+    if (!setup_wall_target(c, &g->target, &g->resolved)) return false;
+    double L = SU.s.forces && SU.s.fr.lRef > 0 ? SU.s.fr.lRef : SU.size;
+    WpOut o;
+    bool in = !SU.external && sim_wall_design(&SU.s, true, L, &o);
+    if (!in && !sim_wall_design(&SU.s, false, L, &o)) return false;
+    if (!g->resolved && o.h1 >= 0.5 * o.delta && !sim_wall_why_not(&SU.s, WT_RESOLVED)) {
+        static SimSetup r; r = SU.s; r.wallTreat = WT_RESOLVED;      /* (static: a large struct) */
+        if (!sim_wall_design(&r, in, L, &o)) return false;
+        g->noLog = true; g->resolved = true; g->target = sim_yplus_target(&r);
+    }
+    const WpPassage *p = &o.p[o.gov];
+    g->out = o;
+    g->nu = SU.s.nu; g->utau = p->utau; g->U = p->U; g->h1 = o.h1;
+    pl_strlcpy(g->opening, p->name, sizeof g->opening);
+    return g->nu > 0 && g->utau > 0;
 }
 
 int setup_yplus_advice(Case *c, double avg, double max, char *out, size_t cap)
@@ -1587,8 +1608,6 @@ float su_wall_rows(Case *c, float x, float y, float w, bool hints)
              "wall functions to sit in. Resolve the wall instead (Walls: Resolved): y+ ≈ 1 wants a first cell of %s.",
              yp, fmt_len(h1), internal ? g->name : "the part", g->Re, fmt_len(d), fmt_len(hr));
     } else {
-        double r = 1.2, tot;
-        int nl = sim_layer_count(h1, d, r, &tot);
         pl_strlcpy(dl, fmt_len(g->D), sizeof dl);
         if (internal) {
             TCAT("For y+ ≈ %.3g the first cell is %s high, set by %s, where the walls are sheared the most: %.3g m/s through its %s "
@@ -1597,22 +1616,30 @@ float su_wall_rows(Case *c, float x, float y, float w, bool hints)
                                wo.raised ? " (raised so the slowest stays in the log layer)" : "");
         } else
             TCAT("For y+ ≈ %.3g the first cell is %s high (%.3g m/s over %.3g m, Re %.2g).", yp, fmt_len(h1), g->U, L, g->Re);
-        TCAT(" The boundary layer is about %s; %d layer%s growing by %.2g cover it.", fmt_len(d), nl, nl == 1 ? "" : "s", r);
+        TCAT(" The boundary layer is about %s.", fmt_len(d));
     }
     double first, cell; int n;
     bool stl = stlmesh_wall_layers(c, &first, &n, &cell);
+    const YplusNow *now = cell > 0 ? yplus_now(c) : NULL;
     double ypOf = 0.5 / s->nu * g->utau;                  /* y+ per metre of first cell, where it is highest */
-    if (stl) TCAT(" The STL mesher's %d layer%s start at %s: y+ ≈ %.3g there.", n, n == 1 ? "" : "s", fmt_len(first), first * ypOf);
+    if (now && now->onMesh) ;                              /* said below, from the mesh's own cells */
+    else if (stl) TCAT(" The STL mesher's %d layer%s start at %s: y+ ≈ %.3g there.", n, n == 1 ? "" : "s", fmt_len(first), first * ypOf);
     else if (cell > 0) TCAT(" The STL mesher has no prism layers yet: the first cell is its surface cell, %s (y+ ≈ %.3g).", fmt_len(cell), cell * ypOf);
-    /* what the last run on this very mesh measured */
-    double mAvg = 0, mMax = 0, hm = 0;
-    if (cell > 0 && chart_yplus_now(&mAvg, &mMax) && stlmesh_mesh_current(c) == 1) {
-        hm = wp_rescale(stl ? first : cell, mAvg, mMax, yp, resolved);
-        if (hm > 0) TCAT(" The last run on this mesh measured y+ %.3g on average (at most %.3g): for y+ ≈ %.3g its first cell wants %s, "
-                         "which is what Send uses.", mAvg, mMax, yp, fmt_len(hm));
+    /* what a run measured on each wall, against the cells really there (page_yplus.c), beats the openings; what Send would set */
+    double hSend = now && now->want > 0 ? now->want : h1;
+    bool measured = now && now->measured;
+    if (measured) TCAT(" The last run's y+ on each wall, with the cells really there, asks for a first cell of %s: that is what Send uses.", fmt_len(hSend));
+    static struct { double h, at; bool ok; WallLayerPlan p; } PL;        /* (the plan estimates the cells: not every frame) */
+    if (cell > 0) {
+        if (PL.h != hSend || GetTime() - PL.at > 1) { PL.h = hSend; PL.at = GetTime(); PL.ok = stlmesh_plan_wall_layers(c, hSend, &PL.p); }
+        char pt[300];
+        if (PL.ok) {
+            stlmesh_plan_text(&PL.p, pt, sizeof pt); TCAT(" Send would set %s", pt);
+            TCAT("%s.", PL.p.first < 0.8 * hSend ? " (thinner than it has to be, which a resolved wall doesn't mind, so that five layers fit)" : "");
+        }
+        else TCAT(" That first cell can't be grown on the mesher's %s surface cells: the base size has to change first.", fmt_len(cell));
     }
     #undef TCAT
-    double hSend = hm > 0 ? hm : h1;
     float bw = ui_button_width(ICON_LAYERS, "Send to the STL mesher");
     bool side = cell > 0 && w - bw - 16 >= 360;
     float tw = side ? w - bw - 16 : w;
@@ -1623,13 +1650,21 @@ float su_wall_rows(Case *c, float x, float y, float w, bool hints)
             WallLayerPlan lp; char pt[300];
             if (stlmesh_set_wall_layers(c, hSend, &lp)) {
                 stlmesh_plan_text(&lp, pt, sizeof pt);
-                ui_toast(TOAST_OK, "STL mesher: %s (y+ ≈ %.3g). Generate the mesh again to use them", pt, hm > 0 ? yp * lp.first / hSend : lp.first * ypOf);
+                ui_toast(TOAST_OK, "STL mesher: %s (y+ ≈ %.3g). Generate the mesh again to use them", pt, (now ? now->g.target : yp) * lp.first / hSend);
             } else ui_toast(TOAST_WARN, "y+ %.3g wants a first cell of %s, which can't be grown on the STL mesher's %s surface cells even 3 levels finer: "
                             "make its base size smaller first", yp, fmt_len(hSend), fmt_len(cell));
         }
         if (!side) th += 50;
     }
-    y += th + 8;
+    y += th + 14;
+    static WallGoal goal;                                  /* (large) the one first cell the openings' y+ are for: y+ 1's when wall functions have no log layer */
+    y += yplus_openings(setup_wall_goal(c, &goal) ? &goal.out : &wo, x, y, w);
+    if (now && now->onMesh) {
+        char yl[400]; int off = yplus_line(now, yl, sizeof yl);
+        char all[460]; pl_fmt_ui(all, sizeof all, "This mesh: %s", yl);
+        y += ui_text_wrap(F_REG, 13, all, (Rectangle){ x, y, w, 60 }, 19, off ? TH.warn : TH.ok, true) + 8;
+        y += yplus_table(now, x, y, w) + 6;
+    }
     float cw = ui_button_width(ICON_SIGMA, "Work it through");
     if (ui_button(ui_id("su-yplus-calc"), (Rectangle){ x, y, cw, 30 }, ICON_SIGMA, "Work it through", BTN_GHOST)) calc_open(CALC_WALL);
     ui_tooltip((Rectangle){ x, y, cw, 30 }, "The Calculators dialog: this estimate step by step, other fluids (liquid nitrogen, hydrogen, oxygen), a pipe instead of a plate");

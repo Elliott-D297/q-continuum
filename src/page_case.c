@@ -588,6 +588,16 @@ bool mesh_change_pending(Case *c, char *why, int cap)
     return false;
 }
 
+static int mesh_view_mode;                                 /* Mesh > View: 0 cross section, 1 surface */
+void page_case_show_layers(Case *c, bool surface)
+{
+    (void)c;
+    A.set.meshView = true; mesh_view_mode = surface;
+    if (surface) meshview_layers(true); else xsection_layers(true);
+    A.meshTab = 2;
+    A.scr[4].y = A.scr[4].target = 0;                      /* from far down the Quality tab: the view from its top */
+}
+
 void page_mesh(Rectangle r)
 {
     Case *c = A.cs;
@@ -709,7 +719,7 @@ void page_mesh(Rectangle r)
     ui_divider(x, y + tth, w);
     y += tth + 22;
     if (A.meshTab == 2) {                                  /* the mesh: 3-D surface; a 2-D case also its cross section */
-        static int mode;                                   /* 0 cross section (2-D: the plane; 3-D: a cut), 1 surface in 3-D */
+        int mode = mesh_view_mode;                         /* 0 cross section (2-D: the plane; 3-D: a cut), 1 surface in 3-D */
         static const char *vm[] = { "Cross section", "Surface (3-D)" };
         UiId sw = ui_id("mesh-view-on");
         float sx = x + w - 34;                             /* off: nothing is read, uploaded or drawn (the GPU copy is freed) */
@@ -726,6 +736,7 @@ void page_mesh(Rectangle r)
             return;
         }
         ui_segmented(ui_id("mesh-view-mode"), (Rectangle){ x, y, 300, 32 }, vm, 2, &mode);
+        mesh_view_mode = mode;
         y += 46;
         float h = fmaxf(460, r.y + r.height - y - 24);
         float vw = fminf(r.width - 2 * PAGE_PAD, CONTENT_MAX + 400);       /* the view gets the page's whole width */

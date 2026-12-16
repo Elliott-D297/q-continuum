@@ -54,6 +54,9 @@ typedef struct {
 
 bool calc_wall(const CalcWallIn *in, CalcWallOut *out, Working *wk);   /* false: an input is missing (out zeroed) */
 
+/* the other way round: the y+ a first cell of height h gives in that flow */
+double calc_yplus_of(const CalcWallOut *o, double h);
+
 /* the number of layers a stack of first height h1 growing by r needs for its total to reach T, and that total */
 int  calc_layers_to_total(double h1, double r, double T, double *total);
 

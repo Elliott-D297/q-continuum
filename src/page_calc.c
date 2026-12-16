@@ -12,6 +12,7 @@
 #include "precheck.h"
 #include "simsetup.h"
 #include "wallyplus.h"
+#include "yplus.h"
 #include "teach.h"
 
 enum { FLU_CASE = CF__N, FLU_CUSTOM, FLU__N };
@@ -24,7 +25,8 @@ static struct {
     char caseName[96];
     double rho, mu, cp, k, beta, sigma, c;
     int flow;                        /* CW_*                                           */
-    double U, L, yplus, rough, r, cell;
+    double U, L, yplus, rough, r, cell, have;
+    WpOut wo;                 /* the open case's openings (n 0: none) */
     int gmode; double gL, gN, gR, gd1, gdn, gr;
     double cells, steps, nOuter, procs; int solver;
     double dT, g, dt, dx;
@@ -54,7 +56,7 @@ static void pick_fluid(int i)
 static void fill_from_case(void)
 {
     Case *c = A.cs;
-    C.from[0] = 0; C.haveCase = false; C.stl = false;
+    C.from[0] = 0; C.haveCase = false; C.stl = false; C.wo.n = 0; C.have = 0;
     if (!c) return;
     /* what only some cases give starts empty, so one case's time step or surface cells don't carry over to the next */
     C.dt = 0; C.dT = 0; C.cell = 0; C.dx = 0;
@@ -81,6 +83,7 @@ static void fill_from_case(void)
         double U = sim_ref_speed(&s);
         if (U > 0) C.U = U;
         C.yplus = sim_yplus_target(&s);
+        WallGoal g; if (setup_wall_goal(c, &g) && g.noLog) C.yplus = g.target;      /* no log layer in this flow: resolved */
         C.solver = s.phase == PH_VOF ? CS_FREESURFACE : gas ? CS_COMPRESSIBLE : s.energy != EN_OFF ? CS_HEAT :
                    s.flow == FLOW_TRANSIENT ? CS_TRANSIENT : CS_STEADY;
         if (s.flow == FLOW_TRANSIENT) {
@@ -101,7 +104,7 @@ static void fill_from_case(void)
             if (p > 0) s.b[i].perim = p;
             if (!(s.b[i].area > 0) && a > 0) s.b[i].area = a;
         }
-        if (sim_wall_design(&s, true, size, &wo) && wo.gov >= 0) { D = wo.p[wo.gov].D; C.U = wo.p[wo.gov].U; }
+        if (sim_wall_design(&s, true, size, &wo) && wo.gov >= 0) { D = wo.p[wo.gov].D; C.U = wo.p[wo.gov].U; C.wo = wo; WallGoal g; if (setup_wall_goal(c, &g)) C.wo = g.out; }
     }
     if (size > 0) {
         C.flow = !ext && D > 0 ? CW_PIPE : CW_PLATE;
@@ -239,6 +242,7 @@ static float tab_wall(float x, float y, float w, bool wide)
     if (C.flow == CW_PIPE) num_in("calc-rough", x, &ly, lw, "Roughness ε/D", &C.rough, 0, 0.1, NULL, "0 for a smooth pipe; drawn tubing 1.5e-6 / D, commercial steel 4.5e-5 / D");
     num_in("calc-r", x, &ly, lw, "Layer growth r", &C.r, 1, 3, NULL, "Each prism layer this much thicker than the one below; 1.1 to 1.3 is usual");
     num_in("calc-cell", x, &ly, lw, "Cells beyond", &C.cell, 0, 1e3, "m", "The surface cells the layers blend into (0: leave out)");
+    num_in("calc-have", x, &ly, lw, "First cell you have", &C.have, 0, 1e3, "m", "The other way round: the y+ a first cell of this height gives (0: leave out)");
 
     CalcWallIn in = { .flow = C.flow, .rho = C.rho, .mu = C.mu, .U = C.U, .L = C.L, .yplus = C.yplus, .rough = C.rough, .r = C.r, .cell = C.cell };
     CalcWallOut o; Working wk;
@@ -250,12 +254,24 @@ static float tab_wall(float x, float y, float w, bool wide)
         snprintf(v, sizeof v, "Re %.3g", o.Re);
         pl_fmt_ui(t, sizeof t, "%s; friction velocity %.3g m/s, wall shear %.3g Pa", o.laminar ? "laminar" : "turbulent", o.utau, o.tauw);
         ry += headline(rx, ry, rw, v, t, TH.text);
+        if (C.yplus >= 30 && o.h1 >= 0.5 * o.delta) {
+            const char *no = C.flow == CW_PIPE ? "That is more than half the way to the middle of the pipe: this flow has no log layer for wall functions to sit in. Resolve the walls instead (y+ about 1)."
+                                               : "That is more than half the boundary layer: this flow has no log layer for wall functions to sit in. Resolve the walls instead (y+ about 1).";
+            ry += ui_text_wrap(F_REG, 13.5f, no, (Rectangle){ rx, ry, rw, 80 }, 20, TH.warn, true) + 10;
+        }
+        if (C.have > 0) {
+            double yp = calc_yplus_of(&o, C.have);
+            pl_fmt_ui(v, sizeof v, "y+ %.3g", yp);
+            pl_fmt_ui(t, sizeof t, "from a first cell of %s: %s", lenstr(C.have), yp <= 2 ? "the wall is resolved" : yp < 5 ? "inside the viscous sublayer; heat transfer and separation want about 1" :
+                      yp < 30 ? "the buffer layer, which suits neither resolved walls nor wall functions" : yp <= 300 ? "the log layer, as wall functions want" : "too coarse even for wall functions");
+            ry += headline(rx, ry, rw, v, t, yp <= 5 || (yp >= 30 && yp <= 300) ? TH.text : TH.warn);
+        }
         if (C.flow == CW_PLATE) {
             pl_fmt_ui(t, sizeof t, "boundary layer thickness at the end of the plate; %d layers growing by %.2g cover it (%s)", o.nCover, C.r, lenstr(o.tCover));
             ry += headline(rx, ry, rw, lenstr(o.delta), t, TH.text);
         }
         if (C.cell > 0 && C.r > 1) {
-            snprintf(v, sizeof v, "%d layers", o.nBlend);
+            snprintf(v, sizeof v, "%d layer%s", o.nBlend, o.nBlend == 1 ? "" : "s");
             pl_fmt_ui(t, sizeof t, "to blend into the %s cells beyond: %s in all, the outer one %s", lenstr(C.cell), lenstr(o.tBlend), lenstr(o.outerBlend));
             ry += headline(rx, ry, rw, v, t, TH.text);
         }
@@ -279,7 +295,16 @@ static float tab_wall(float x, float y, float w, bool wide)
         }
     }
     ry += teach_working("calc-wk-wall", rx, ry + 4, rw, &wk) + 4;
-    return fmaxf(ly, ry) - y;
+    float yb = fmaxf(ly, ry);
+    /* the open case itself: its openings, and what its mesh's wall cells give */
+    if (C.wo.n > 1) { yb += section_head(x, yb + 10, w, "This case's openings", "The first cell its setup wants, and the y+ beside each opening.") + 10; yb += yplus_openings(&C.wo, x, yb, w); }
+    const YplusNow *yn = A.cs && C.stl ? yplus_now(A.cs) : NULL;
+    if (yn && yn->onMesh) {
+        char yl[400]; yplus_line(yn, yl, sizeof yl);
+        yb += section_head(x, yb + 10, w, "This case's mesh", yl) + 10;
+        yb += yplus_table(yn, x, yb, w);
+    }
+    return yb - y;
 }
 
 /* the cells of an edge, drawn to scale */

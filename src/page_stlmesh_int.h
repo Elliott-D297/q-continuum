@@ -61,5 +61,7 @@ void sm_view_panel(Rectangle view);
 bool stlmesh_improve_cfg(Case *c, MeshCfg *m, double *h, bool *even);
 bool stlmesh_improve_pass(Case *c, const MeshCfg *m, bool layersOnly);
 void stlmesh_reload_cfg(Case *c);
+bool stlmesh_cells_fit(Case *c, int finer, bool even);   /* the mesh with the surface that many levels finer, or even under the layers, fits this machine */
+float tune_button(Case *c, const char *id, float x, float y, const MeshCfg *m, float h, bool primary);
 
 #endif

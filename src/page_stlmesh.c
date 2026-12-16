@@ -34,6 +34,8 @@
 #include "meshexamples.h"
 #include "salometool.h"
 #include "page_stlmesh_int.h"
+#include "layercheck.h"
+#include "yplus.h"
 
 StlPage STLP = { .picker = -1, .sel = -1 };            /* the STL mesher page's state (page_stlmesh_int.h) */
 
@@ -501,7 +503,10 @@ static void snappy_run(Str *o, const char *dict, const char *extra, int np, bool
                     "for d in processor*; do if [ -f $d/0/polyMesh/points ]; then mv -f $d/0/polyMesh/points $d/constant/polyMesh/points && rm -rf $d/0/polyMesh; fi; done\n",
                  getuid() == 0 ? "--allow-run-as-root " : "", np, dict, extra);
         if (reconstruct)                                     /* (it takes no -decomposeParDict: it reads processor*) */
-            str_cat(o, "reconstructParMesh -constant || exit 1\nrm -rf processor*\n");
+            str_cat(o, "reconstructParMesh -constant || exit 1\n"
+                        /* it leaves the sets behind (the layers' added cells, for the prism layer check): reconstructPar brings them */
+                        "if [ -d processor0/constant/polyMesh/sets ]; then reconstructPar -constant -no-fields > /dev/null 2>&1 || true; fi\n"
+                        "rm -rf processor*\n");
     } else
         str_catf(o, "snappyHexMesh -overwrite -dict %s %s || exit 1\n", dict, extra);
     str_cat(o, "if [ -f 0/polyMesh/points ]; then mv -f 0/polyMesh/points constant/polyMesh/points && rm -rf 0/polyMesh && "
@@ -561,6 +566,8 @@ static void snappy_jobs(Case *c, MeshOverrides *ov, bool layersOnly)
         if (!mo_get(ov, "system/meshQualityDict", "maxBoundarySkewness") && !mo_get(ov, "system/snappyHexMeshDict", "meshQualityControls/maxBoundarySkewness"))
             str_cat(&o, "{ foamDictionary system/snappyHexMeshDict.qc-layers -entry meshQualityControls/maxBoundarySkewness -set 4 > /dev/null 2>&1 || "
                         "foamDictionary system/snappyHexMeshDict.qc-layers -entry meshQualityControls/maxBoundarySkewness -add 4 > /dev/null; } || exit 1\n");
+        /* the cells it adds, as a cellSet: the prism layer check counts them (layercheck.c) */
+        str_cat(&o, "foamDictionary system/snappyHexMeshDict.qc-layers -entry writeFlags -add '(layerSets)' > /dev/null 2>&1 || true\n");
         snappy_run(&o, "system/snappyHexMeshDict.qc-layers", extra, np, false, true);   /* on the snap stage's processor* */
         char title[96]; snprintf(title, sizeof title, "snappyHexMesh: prism layers%s", np_s);
         job_add(A.cj, "snappyLayers", title, o.s, "log.snappyLayers", false);
@@ -2032,6 +2039,12 @@ static float prism_section(float x, float y, float w)
                                 "costs at most half again as many cells.", 24);
         ui_switch(ui_id("stl-even"), er.x, er.y + 2, &even);
         if (even != was) { m->evenLayers = even == autoEven ? -1 : even; sm_save_cfg(); }
+        if (!m->twoD) {
+            Rectangle wr = prop_row(x, &y, w, "Carry the layers round corners",
+                                    "Grown one at a time and wrapped round sharp edges, so they run on round the part instead of stopping at its corners. "
+                                    "The layer stage takes a few times longer (more processes help).", 24);
+            if (ui_switch(ui_id("stl-wrap"), wr.x, wr.y + 2, &m->layerWrap)) sm_save_cfg();
+        }
     }
     double T0 = m->base * m->prismPct / 100, h = mesher_layer_cell(m), Tm = mesher_layer_rel(m, NULL) * h;
     char a[96], l[32], t0[32]; sm_fmt_len(t0, sizeof t0, T0); snprintf(a, sizeof a, "= %s", t0);
@@ -2059,7 +2072,9 @@ static float prism_section(float x, float y, float w)
     y += note(x, y + 4, w, t2);
     /* a stack thicker than its wall cell folds (measured on the user's intake, 2026-12-14, docs/MESH_SETUP_PLAN.md):
        say so before Generate, with the change that mends it */
-    if (m->mesher == MESHER_SNAPPY && !m->twoD && h > 0 && Tm > 1.05 * h) {
+    LcStack ls; lc_stack(m, &ls);
+    bool thin = m->mesher == MESHER_SNAPPY && !m->twoD && h > 0 && lc_why(NULL, &ls) == LY_THIN;   /* its own note below, with the change for both */
+    if (m->mesher == MESHER_SNAPPY && !m->twoD && h > 0 && Tm > 1.05 * ls.lim.stack * h && !thin) {
         char d[600];
         pl_fmt_ui(d, sizeof d, "The stack is %.2g wall cells thick (the cells %s). Thicker than one cell, snappyHexMesh's layers fold at "
                   "corners and the mesh fails checkMesh: on an intake, 3.1 cells left 1213 illegal faces, 1.25 cells 11, 1.0 one, "
@@ -2080,6 +2095,31 @@ static float prism_section(float x, float y, float w)
         }
         ui_tooltip((Rectangle){ x, y, hw, 32 }, "The same first layer, as many layers as fit in one wall cell (growing faster if the outer one would be too thin)");
         y += 44;
+    }
+    /* a first layer too flat for its cells doesn't grow (the user's manifold, 2026-12-15: 10 layers at 1.5, the first 0.8 % of its
+       cell: 0.3 % of the wall got them all, 43 % none; 5 at 1.3 stood on 88 %): say so before Generate (layercheck.h) */
+    if (thin) {
+        char d[600];
+        pl_fmt_ui(d, sizeof d, "The first of these layers is %s on %s surface cells, %.2g %% of the cell. snappyHexMesh's quality checks refuse cells that "
+                  "flat and it takes the layers off, all over the wall: on a manifold, a first layer 0.8 %% of its cell left every layer standing on "
+                  "0.3 %% of the wall, one of 10 %% on 88 %%. Fewer layers or less stretching make it thicker; for a thin one, make the surface cells "
+                  "smaller (Minimum surface size).", l, hl, 100 * ls.first);
+        float ch = callout_height(w, "The first layer is too thin for its cells", d);
+        callout((Rectangle){ x, y + 4, w, ch }, TOAST_WARN, ICON_TRIANGLE_ALERT, "The first layer is too thin for its cells", d);
+        y += ch + 12;
+        MeshCfg t = *m;
+        if (lc_fix(&t, h)) {
+            char lab[96]; snprintf(lab, sizeof lab, "Use %d layer%s at %.3g", t.layers, t.layers == 1 ? "" : "s", t.stretch);
+            float fw = ui_button_width(ICON_LAYERS, lab);
+            if (ui_button(ui_id("stl-fix-thin"), (Rectangle){ x, y, fw, 32 }, ICON_LAYERS, lab, BTN_SECONDARY)) {
+                char was[64]; snprintf(was, sizeof was, "%d layers at %.3g", m->layers, m->stretch);
+                m->layers = t.layers; m->stretch = t.stretch; m->prismPct = t.prismPct;
+                sm_save_cfg();
+                ui_toast(TOAST_OK, "%d layer%s growing by %.3g, %.3g %% of the base thick (was %s)", m->layers, m->layers == 1 ? "" : "s", m->stretch, m->prismPct, was);
+            }
+            ui_tooltip((Rectangle){ x, y, fw, 32 }, "As many of the layers as these cells take: the first at least 5 % of its cell, all of them within one cell");
+            y += 44;
+        }
     }
     Working wk; wk_layer_stack(&wk, Tm, m->layers, r, h);
     y += teach_working("stl-wk-layers", x, y, w, &wk);
@@ -2462,7 +2502,7 @@ static float generate_step(Case *c, float x, float y, float w)
     }
     if (!salome_mesher() && STLP.m.mesher == MESHER_SNAPPY && !STLP.m.twoD) {   /* iterative meshing (2026-12-14) */
         bool on = STLP.m.improve > 0;
-        const char *lab = "If checkMesh fails, keep improving it: up to";
+        const char *lab = "Keep improving it (checkMesh, the layers, the y+): up to";
         if (ui_checkbox(ui_id("stl-improve"), (Rectangle){ x, y + 4, 24, 24 }, &on, lab)) { STLP.m.improve = on ? (STLP.m.improve > 0 ? STLP.m.improve : 4) : 0; sm_save_cfg(); }
         float tx = x + 24 + ui_text_w(F_REG, 13.5f, lab) + 10;
         ui_disable(!on);
@@ -2691,47 +2731,59 @@ bool stlmesh_wall_layers(Case *c, double *first, int *n, double *cell)
     return true;
 }
 
-/* prism layers from a first cell y1 that snappyHexMesh can grow. Measured on the test box (2026-12-14, 10 mm surface
-   cells, the layers on their own on the castellated and snapped mesh): it grew every layer while the first was at least
-   0.022 of the surface cell under it (11 layers growing by 1.3; 8 by 1.2 in a stack 1.5 cells thick), part of them at
-   0.017 and almost none at 0.010, the thin cells failing its quality checks. The old plan (as many layers as reach half
-   the cell at 1.2) asked for 22 layers 3 cells thick from a first cell 0.011 of the cell: they collapsed and the y+ got
-   worse. So: the first layer no thinner than LAYER_FIRST_MIN of its cell, the walls' surface cells refined a level
-   (half the size) at a time until it is, and the stack no thicker than LAYER_STACK_MAX cells, the outer layer at
-   least 0.3 of its cell (the dictionary's floor, LAYER_OUTER_MIN). */
-#define LAYER_FIRST_MIN 0.025
-#define LAYER_STACK_MAX 1.5
+/* prism layers from a first cell y1 that snappyHexMesh can grow and that run on round the part: lc_plan's limits (measured on
+   the user's manifold, docs/CALCULATORS.md), the layers grown one at a time in 3-D, and the walls' surface cells refined a level
+   (half the size) at a time, up to three, until the first layer isn't too flat for them. The limits here before (first layer 0.025
+   of its cell, stack 1.5: the test box's) grew full stacks on half the manifold or less.
+   y1 is the height wanted in the mesh; the settings count it on the target surface cell, and where curvature refines the surface
+   the cells, and the layers with them, are smaller. With this part's mesh at hand its own cells say by how much. */
+static double cell_share(Case *c, const MeshCfg *w)
+{
+    const LayerCheck *r = layercheck_get(c, NULL);
+    double h = mesher_layer_cell(w);
+    if (!r || !(r->cellMed > 0) || !(h > 0) || STLP.m.twoD || stlmesh_mesh_current(c) != 1) return 1;
+    MeshCfg now = as_written(&STLP.m);
+    if (mesher_even_layers(&now) != mesher_even_layers(w)) return 1;
+    return fmin(1, fmax(0.125, r->cellMed / mesher_layer_cell(&now)));
+}
+
 static bool plan_wall_layers(Case *c, double y1, MeshCfg *out, int *refined)
 {
     sync_case(c);
     if (!STLP.loaded || !(y1 > 0)) return false;
     const MeshCfg *m0 = &STLP.m;
-    for (int d = 0; d <= 3; d++) {
+    /* one at a time first; a first layer too thin for that on cells this machine can take: all together (0.05 of the cell, not
+       0.12), which stops at sharp corners but is as thin as the y+ asks */
+    bool can = m0->mesher == MESHER_SNAPPY && !m0->twoD;
+    WallGoal goal; bool res = setup_wall_goal(c, &goal) && goal.resolved && y1 <= 2.5 * goal.h1;
+    double avail = free_mb();
+    for (int k = can ? 0 : 4; k < 8; k++) {
+        int d = k % 4; bool wrap = k < 4;
         MeshCfg t = *m0;
         t.targetPct = m0->targetPct / pow(2, d);
         t.minPct = m0->minPct / pow(2, d);
         t.prism = true;
+        t.layerWrap = wrap;
         if (t.layers < 1) t.layers = 1;
-        static const double R[] = { 1.2, 1.25, 1.3 };
-        for (int ri = 0; ri < 3; ri++) {
-            double r = R[ri];
-            /* the wall cell depends on the layers (even surface cells or not), the layers on the cell: settle them */
-            for (int it = 0; it < 4; it++) {
-                MeshCfg w = as_written(&t);
-                double h = mesher_layer_cell(&w);
-                if (!(h > 0) || y1 > LAYER_OUTER_MAX * h) return false;   /* thicker than the cells (the writer holds a layer to one): none */
-                if (y1 < LAYER_FIRST_MIN * h) break;                       /* too thin for these cells: refine */
-                int k = y1 >= LAYER_OUTER_MIN * h ? 1 : 1 + (int)ceil(log(LAYER_OUTER_MIN * h / y1) / log(r) - 1e-9);
-                double T = y1 * (pow(r, k) - 1) / (r - 1);
-                if (k > 30 || T > LAYER_STACK_MAX * h) break;
-                bool same = t.layers == k && t.stretch == r;
-                t.layers = k; t.stretch = r; t.prismPct = 100 * T / t.base;
-                MeshCfg w2 = as_written(&t);
-                if (!same && mesher_layer_cell(&w2) != h) continue;        /* the new count changed the wall cell: again */
-                *out = t;
-                if (refined) *refined = d;
-                return true;
+        /* the wall cell depends on the layers (even surface cells or not), the layers on the cell: settle them */
+        for (int it = 0; it < 4; it++) {
+            MeshCfg w = as_written(&t);
+            double h = mesher_layer_cell(&w), f = h > 0 ? y1 / cell_share(c, &w) / h : 0;
+            if (!(h > 0) || f > LAYER_OUTER_MAX) return false;     /* thicker than the cells (the writer holds a layer to one): none */
+            if (f < 0.95 * lc_limits(&t)->first) break;            /* too thin for these cells: refine */
+            MeshCfg was = t;
+            if (!lc_plan(&t, h, f, 20)) break;
+            /* resolved walls: y+ 1 is the most, not the aim. Too few layers to carry the boundary layer: a thinner first one */
+            for (double f2 = 0.95 * f; res && t.layers < 5 && f2 >= lc_limits(&t)->first; f2 *= 0.95) { MeshCfg u = t; if (lc_plan(&u, h, f2, 20) && u.layers >= 5) t = u; }
+            MeshCfg w2 = as_written(&t);
+            if ((was.layers != t.layers || was.stretch != t.stretch) && mesher_layer_cell(&w2) != h) continue;   /* the new count changed the wall cell: again */
+            if (wrap && d > 0) {
+                double n = mesher_estimate_calibrated(&t, &STLP.stl, mesh_calib(), NULL, NULL);
+                if (n > 2e7 || (avail > 0 && calc_mesh_mb_np(n, mesh_procs()) > 0.8 * avail)) break;
             }
+            *out = t;
+            if (refined) *refined = d;
+            return true;
         }
     }
     return false;
@@ -2743,7 +2795,7 @@ bool stlmesh_plan_wall_layers(Case *c, double y1, WallLayerPlan *p)
     memset(p, 0, sizeof *p);
     if (!plan_wall_layers(c, y1, &m, &p->refined)) return false;
     MeshCfg w = as_written(&m);
-    p->first = first_layer(&w);
+    p->first = first_layer(&w) * cell_share(c, &w);
     p->layers = m.layers;
     p->stretch = m.stretch;
     p->cell = mesher_layer_cell(&w);
@@ -2774,6 +2826,16 @@ bool stlmesh_improve_cfg(Case *c, MeshCfg *m, double *h, bool *even)
     *h = mesher_layer_cell(m);
     *even = mesher_even_layers(m);
     return true;
+}
+bool stlmesh_cells_fit(Case *c, int finer, bool even)
+{
+    sync_case(c);
+    if (!STLP.loaded) return false;
+    MeshCfg t = STLP.m;
+    t.targetPct /= pow(2, finer); t.minPct /= pow(2, finer);
+    if (even) t.evenLayers = 1;
+    double n = mesher_estimate_calibrated(&t, &STLP.stl, mesh_calib(), NULL, NULL), avail = free_mb();
+    return n > 0 && n <= 2e7 && avail > 0 && calc_mesh_mb_np(n, mesh_procs()) <= 0.8 * avail;
 }
 int stlmesh_improve_passes(Case *c) { sync_case(c); return STLP.loaded ? STLP.m.improve : 0; }
 void stlmesh_set_improve_passes(Case *c, int n) { sync_case(c); if (STLP.loaded) { STLP.m.improve = n; sm_save_cfg(); } }
@@ -2809,6 +2871,12 @@ void stlmesh_plan_text(const WallLayerPlan *p, char *out, size_t cap)
         pl_fmt_ui(out, cap, "%d prism layer%s from %s, growing by %.3g, on surface cells refined %d level%s to %s (about %s cells, from %s)",
                   p->layers, p->layers == 1 ? "" : "s", f, p->stretch, p->refined, p->refined == 1 ? "" : "s", h, a, b);
     else pl_fmt_ui(out, cap, "%d prism layer%s from %s, growing by %.3g", p->layers, p->layers == 1 ? "" : "s", f, p->stretch);
+}
+
+double stlmesh_part_sig(Case *c)
+{
+    sync_case(c);
+    return STLP.loaded ? STLP.stl.area * 1e4 + fabs(STLP.stl.volume) * 1e6 : 0;
 }
 
 bool stlmesh_gravity(Case *c, double g[3])

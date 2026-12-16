@@ -1,7 +1,7 @@
 # The mesh setup review (2026-12-14, docs/MESH_SETUP_PLAN.md M6): a prism layer stack thicker than its wall cells is
 # flagged in Mesh settings with what was measured (an intake: 3.1 cells left 1213 illegal faces, 0.8 none), and "Hold it
-# to one wall cell" keeps the first layer with fewer layers. After Generate, the Quality tab says how many of the layers
-# asked for grew, and has Improve the mesh.
+# to one wall cell" keeps the first layer with fewer layers. After Generate, the Quality tab counts the layers standing on
+# the walls (Prism layer check), and has Improve the mesh.
 budget p95 80 max 900
 shell python3 "$QC_TESTS/tools/gen_mini_intake.py" $SB/ws/mini.stl && mkdir -p $SB/ws/sh/system && printf 'FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }\napplication simpleFoam;\nstartTime 0;\nendTime 10;\ndeltaT 1;\nwriteControl timeStep;\nwriteInterval 10;\n' > $SB/ws/sh/system/controlDict
 open $SB/ws/sh
@@ -48,6 +48,6 @@ click text:Quality
 wait 4
 wheel -5 text:Every check passed
 wait 1
-assert text layers asked for grew
+assert text Layers standing
 assert text Improve the quality
 screenshot $OUT/3_quality.png

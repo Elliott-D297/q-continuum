@@ -408,6 +408,7 @@ void  stlmesh_plan_text(const WallLayerPlan *p, char *out, size_t cap);   /* "14
 float yfix_band(Case *c, Rectangle r);              /* drawn at the top of r: the height used (0 none) */
 void  yfix_on_job_finished(const Job *j);           /* app.c: a job ended */
 void  yfix_tick(void);                              /* app.c: each frame, the next stage of a fix under way */
+void  yplus_tick(void);                             /* page_yplus.c: each frame; a run's y+ per wall kept for the next mesh */
 /* page_meshimprove.c: iterative meshing (2026-12-14). After a Generate that fails checkMesh, up to Mesh > Generate's
    number of passes more, each changing one thing (meshimprove.h), the best kept */
 void  meshimp_note_generate(Case *c, bool applies); /* page_stlmesh.c: a Generate started (not one of the loop's passes) */
@@ -415,6 +416,7 @@ void  meshimp_on_job_finished(const Job *j);        /* app.c: a job ended (befor
 void  meshimp_tick(void);                           /* app.c: each frame */
 bool  meshimp_busy(const char *casePath);           /* passes, keeping or putting back a mesh under way */
 bool  meshimp_ok(const char *casePath);             /* the case's mesh on disk passes checkMesh with no illegal faces */
+bool  meshimp_tune(Case *c);                        /* Tune the layers: the same loop with the layer stage only, toward continuous layers and the y+ */
 bool  meshimp_start(Case *c);                       /* Improve the mesh: from the mesh on disk; false: nothing to do */
 float meshimp_panel(Case *c, float x, float y, float w);   /* the passes, on Mesh > Generate: the height used */
 int   stlmesh_improve_passes(Case *c);
@@ -458,6 +460,15 @@ float page_meshquality(Case *c, float x, float y, float w);   /* Mesh > Quality:
 bool  mesh_change_pending(Case *c, char *why, int cap);       /* page_case.c: the next run meshes again */
 float xsection_panel(Rectangle r, Case *c, bool compact);
 void  meshview_release(void);                               /* page_meshview.c: frees the 3-D view (Mesh > View switched off) */
+/* page_layercheck.c: the prism layer check (layercheck.h), on Mesh > Quality and over both mesh views. layercheck_get: the
+   result for the case's mesh on disk, read on a worker (NULL: reading, or it could not be; *err then says why) */
+struct LayerCheck;
+const struct LayerCheck *layercheck_get(Case *c, const char **err);
+Color layercheck_color(int layers, int asked);             /* none red, some amber, all green */
+void  layercheck_scale(float x, float y, float w, int asked);      /* its legend, 34 high */
+float layercheck_section(Case *c, float x, float y, float w);
+void  page_case_show_layers(Case *c, bool surface);        /* page_case.c: Mesh > View, coloured by layers */
+void  meshview_layers(bool on); void xsection_layers(bool on);
 float meshview_panel(Rectangle r, Case *c);                 /* page_meshview.c: Mesh > View, the mesh in 3-D */   /* page_xsection.c: a 2-D case's cross section */          /* page_case.c: cells, patches and their types */
 void coupling_frame(double now);              /* poll the coupled run every frame */
 void run_chart(Rectangle r, LogMon *m);

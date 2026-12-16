@@ -24,6 +24,7 @@ static const MaSetting MA_SETTINGS[] = {
     { "prism_thickness_pct",  offsetof(MeshCfg, prismPct),     T_D, 0.1,  1000, "the layer stack's total thickness, % of the base" },
     { "prism_stretching",     offsetof(MeshCfg, stretch),      T_D, 1,    2,    "each layer this times the one below" },
     { "prism_even_surface",   offsetof(MeshCfg, evenLayers),   T_EVEN, -1, 1,   "layered walls' surface cells one size: -1 automatic, 0 no, 1 yes" },
+    { "prism_layer_by_layer", offsetof(MeshCfg, layerWrap),    T_B, 0,    1,    "the layers grown one at a time and wrapped round sharp edges, so they run on round corners (0 or 1)" },
     { "max_non_ortho",        offsetof(MeshCfg, maxNonOrtho),  T_D, 30,   85,   "meshQualityDict maxNonOrtho" },
     { "max_skewness",         offsetof(MeshCfg, maxSkew),      T_D, 0.5,  20,   "meshQualityDict maxInternalSkewness (boundary: 5 times)" },
 };

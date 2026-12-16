@@ -131,6 +131,8 @@ typedef struct {
     double stretch;         /* prism layer stretching                    */
     int    evenLayers;      /* snappy: the layered walls' surface cells all one size (the minimum), so the layers don't
                                break where the size steps: -1 automatic (evenAuto), 0 no, 1 yes */
+    bool   layerWrap;       /* snappy in 3-D: the layers grown one at a time and carried round sharp edges (nOuterIter = layers),
+                               so they run on round the part; slower. A case from before it keeps its own (off) */
     bool   evenAuto;        /* not saved: what automatic comes to for this part (mesher_resolve_even) */
     double maxNonOrtho, maxSkew;
     int    nZones;
@@ -231,6 +233,7 @@ double mesher_surface_cell(const MeshCfg *m);      /* a surface cell at the targ
    (a curved part, already fine nearly everywhere: the user's intake, +18 %); no on a flat-sided one (a cube in a tunnel
    went from about 0.5 to 4.2 million cells, 2026-11-11). The estimate and mesher_prepare call it themselves. */
 void   mesher_resolve_even(MeshCfg *m, const Stl *s);
+bool   mesher_wrap_layers(const MeshCfg *m);       /* snappy in 3-D with layerWrap on and layers to grow */
 bool   mesher_even_layers(const MeshCfg *m);       /* snappy with layers: the layered walls one surface size (MeshCfg.evenLayers) */
 double mesher_layer_cell(const MeshCfg *m);        /* the surface cell the layers sit on: the minimum size when even, else the target */
 

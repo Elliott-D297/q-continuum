@@ -314,7 +314,7 @@ bool xs_is_2d(const char *casePath)
 
 void xs_free(XSection *x)
 {
-    free(x->start); free(x->u); free(x->v); free(x->cell); free(x->seg); free(x->segPatch); free(x->val);
+    free(x->start); free(x->u); free(x->v); free(x->cell); free(x->seg); free(x->segPatch); free(x->segFace); free(x->val);
     memset(x, 0, sizeof *x);
 }
 
@@ -388,17 +388,18 @@ bool xs_load(XSection *x, const char *casePath)
     x->nCells = (int)(maxCell + 1);
     /* boundary: each face of the other patches is a strip across the thickness; its low edge is a segment */
     int segCap = 1024;
-    x->seg = malloc(sizeof(float) * 4 * (size_t)segCap); x->segPatch = malloc(sizeof(int) * (size_t)segCap);
+    x->seg = malloc(sizeof(float) * 4 * (size_t)segCap); x->segPatch = malloc(sizeof(int) * (size_t)segCap); x->segFace = malloc(sizeof(long) * (size_t)segCap);
     for (int pi = 0; pi < nb; pi++) {
         if (!strcmp(b[pi].type, "empty")) continue;
         for (long fi = b[pi].start; fi < b[pi].start + b[pi].nFaces && fi < nf; fi++) {
             long a = off[fi], e = off[fi + 1], lowPts[4]; int nl = 0;
             for (long k = a; k < e && nl < 4; k++) if (fabs(pt[idx[k] * 3 + thin] - side) <= tol) lowPts[nl++] = idx[k];
             if (nl < 2) continue;
-            if (x->nSeg >= segCap) { segCap *= 2; x->seg = realloc(x->seg, sizeof(float) * 4 * (size_t)segCap); x->segPatch = realloc(x->segPatch, sizeof(int) * (size_t)segCap); }
+            if (x->nSeg >= segCap) { segCap *= 2; x->seg = realloc(x->seg, sizeof(float) * 4 * (size_t)segCap); x->segPatch = realloc(x->segPatch, sizeof(int) * (size_t)segCap); x->segFace = realloc(x->segFace, sizeof(long) * (size_t)segCap); }
             float *s = &x->seg[x->nSeg * 4];
             s[0] = (float)pt[lowPts[0] * 3 + x->axU]; s[1] = (float)pt[lowPts[0] * 3 + x->axV];
             s[2] = (float)pt[lowPts[1] * 3 + x->axU]; s[3] = (float)pt[lowPts[1] * 3 + x->axV];
+            x->segFace[x->nSeg] = fi;
             x->segPatch[x->nSeg++] = pi;
         }
     }
@@ -483,7 +484,7 @@ bool xs_load_field(XSection *x, const char *casePath, const char *time, const ch
 /* ============================================================================ the boundary surface (3-D view) */
 void ms_free(MeshSurf *m)
 {
-    free(m->tri); free(m->nrm); free(m->triPatch); free(m->edge); free(m->edgePatch);
+    free(m->tri); free(m->nrm); free(m->triPatch); free(m->edge); free(m->edgePatch); free(m->triFace);
     memset(m, 0, sizeof *m);
 }
 
@@ -533,8 +534,9 @@ bool ms_load(MeshSurf *m, const char *dir, long maxEdges)
     m->tri = malloc(sizeof(float) * 9 * (size_t)(nTri ? nTri : 1));
     m->nrm = malloc(sizeof(float) * 3 * (size_t)(nTri ? nTri : 1));
     m->triPatch = malloc(sizeof(int) * (size_t)(nTri ? nTri : 1));
+    m->triFace = malloc(sizeof(long) * (size_t)(nTri ? nTri : 1));
     if (edges) { m->edge = malloc(sizeof(float) * 6 * (size_t)(nEdge ? nEdge : 1)); m->edgePatch = malloc(sizeof(int) * (size_t)(nEdge ? nEdge : 1)); }
-    if (!m->tri || !m->nrm || !m->triPatch || (edges && (!m->edge || !m->edgePatch))) {
+    if (!m->tri || !m->nrm || !m->triPatch || !m->triFace || (edges && (!m->edge || !m->edgePatch))) {
         snprintf(m->err, sizeof m->err, "Not enough memory for a boundary of %ld faces.", nbf);
         free(pt); free(off); free(idx); free(own); ms_free(m);
         return false;
@@ -562,6 +564,7 @@ bool ms_load(MeshSurf *m, const char *dir, long maxEdges)
                 for (int q = 0; q < 3; q++) { o[q] = (float)p0[q]; o[3 + q] = (float)p1[q]; o[6 + q] = (float)p2[q]; }
                 m->nrm[t * 3] = (float)nx; m->nrm[t * 3 + 1] = (float)ny; m->nrm[t * 3 + 2] = (float)nz;
                 m->triPatch[t] = i;
+                m->triFace[t] = f - m->nInternal;
                 t++;
             }
             for (long k = a; k < z; k++) {
@@ -644,12 +647,13 @@ bool xs_load_slice(XSection *x, const char *dir, int axis, float frac)
     for (int i = 0; i < SM.nb; i++) { pl_strlcpy(x->patch[i], SM.b[i].name, sizeof x->patch[i]); pl_strlcpy(x->ptype[i], SM.b[i].type, sizeof x->ptype[i]); }
     x->nPatch = SM.nb;
     long maxCell = -1; for (long i = 0; i < SM.nOwn; i++) if (SM.own[i] > maxCell) maxCell = SM.own[i];
+    for (long i = 0; i < SM.nNei; i++) if (SM.nei[i] > maxCell) maxCell = SM.nei[i];      /* the last cell may own no face */
     x->nCells = (int)(maxCell + 1);
     /* every face the plane crosses gives a segment, for its owner, its neighbour, and (boundary faces) its patch */
     long cap = 4096, n = 0, segCap = 1024;
     CutSeg *cs = malloc(sizeof(CutSeg) * (size_t)cap);
-    x->seg = malloc(sizeof(float) * 4 * (size_t)segCap); x->segPatch = malloc(sizeof(int) * (size_t)segCap);
-    if (!cs || !x->seg || !x->segPatch) { free(cs); snprintf(x->err, sizeof x->err, "Out of memory"); return false; }
+    x->seg = malloc(sizeof(float) * 4 * (size_t)segCap); x->segPatch = malloc(sizeof(int) * (size_t)segCap); x->segFace = malloc(sizeof(long) * (size_t)segCap);
+    if (!cs || !x->seg || !x->segPatch || !x->segFace) { free(cs); snprintf(x->err, sizeof x->err, "Out of memory"); return false; }
     int bi = 0;
     for (long f = 0; f < SM.nf; f++) {
         long a = SM.off[f], z = SM.off[f + 1];
@@ -677,9 +681,10 @@ bool xs_load_slice(XSection *x, const char *dir, int axis, float frac)
                 int pi = bi;
                 if (f < SM.b[pi].start || f >= SM.b[pi].start + SM.b[pi].nFaces) for (pi = 0; pi < SM.nb && !(f >= SM.b[pi].start && f < SM.b[pi].start + SM.b[pi].nFaces); pi++) {}
                 if (pi < SM.nb) {
-                    if (x->nSeg == segCap) { segCap *= 2; x->seg = realloc(x->seg, sizeof(float) * 4 * (size_t)segCap); x->segPatch = realloc(x->segPatch, sizeof(int) * (size_t)segCap); }
+                    if (x->nSeg == segCap) { segCap *= 2; x->seg = realloc(x->seg, sizeof(float) * 4 * (size_t)segCap); x->segPatch = realloc(x->segPatch, sizeof(int) * (size_t)segCap); x->segFace = realloc(x->segFace, sizeof(long) * (size_t)segCap); }
                     float *g = &x->seg[x->nSeg * 4];
                     g[0] = q[s2][0]; g[1] = q[s2][1]; g[2] = q[s2 + 1][0]; g[3] = q[s2 + 1][1];
+                    x->segFace[x->nSeg] = f;
                     x->segPatch[x->nSeg++] = pi;
                 }
             }

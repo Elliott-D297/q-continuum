@@ -1,0 +1,85 @@
+# The prism layer check (user request, 2026-12-15): layers too thin for their cells are flagged in Mesh settings; after Generate
+# (two processes: the added cells come through reconstructParMesh) Mesh > Quality counts what stands on the walls and says why
+# the rest doesn't; the walls and the cross section are coloured by it; "Grow N layers instead" redoes the layers only.
+budget p95 80 max 1500
+shell python3 "$QC_TESTS/tools/gen_mini_intake.py" $SB/ws/mini.stl && mkdir -p $SB/ws/lc/system && printf 'FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }\napplication simpleFoam;\nstartTime 0;\nendTime 10;\ndeltaT 1;\nwriteControl timeStep;\nwriteInterval 10;\n' > $SB/ws/lc/system/controlDict
+open $SB/ws/lc
+click nav:mesh
+wait-until page Mesh
+click text:STL mesher
+wait 5
+click stl-path
+enter $SB/ws/mini.stl
+wait 10
+click stl-next
+wait 3
+click stl-next
+wait 5
+click stl-name-kinds
+wait 5
+click stl-next
+wait 5
+click stl-nl
+key A ctrl
+enter 10
+wait 3
+click stl-pt
+key A ctrl
+enter 0.25
+wait 3
+click stl-ps
+key A ctrl
+enter 1.5
+wait 3
+wheel -8 text:Prism layers on the walls
+wait 1
+assert text The first layer is too thin for its cells
+assert text Use 5 layers at 1.3
+screenshot $OUT/1_settings.png
+click stl-next
+wait 5
+click stl-nprocs
+key A ctrl
+enter 2
+wait 3
+click stl-improve
+wait 3
+click stl-gen
+wait-until job running timeout 20
+wait-until job finished timeout 900
+wait-until job idle timeout 60
+wait 10
+click text:Quality
+wait-until text By wall timeout 60
+wheel -6 text:Every check passed
+wait 5
+assert text The first layer is too thin for its cells
+assert text Layers standing
+assert file constant/polyMesh/sets/addedCells
+assert log log.snappyLayers nProcs : 2
+screenshot $OUT/2_quality.png
+click lc-show#0
+wait 30
+assert text Prism layers
+screenshot $OUT/3_walls.png
+click mesh-view-mode#0
+wait 10
+click xs-layers
+wait 20
+assert text all 10
+screenshot $OUT/4_section.png
+click text:Quality
+wait 5
+click lc-fix
+wait-until job running timeout 20
+wait-until job finished timeout 900
+wait-until job idle timeout 60
+wait 30
+assert log mesher/mesher.ini prism_layers = 5
+click text:Quality
+wait 20
+wait-until text By wall timeout 60
+wheel -6 text:Every check passed
+wait 5
+assert text The layers run on
+screenshot $OUT/5_after.png

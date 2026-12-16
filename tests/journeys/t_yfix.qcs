@@ -116,5 +116,7 @@ assert text set by Inlet, where the walls are sheared the most
 note on a tall UI the Walls row is below the fold: scroll it into view
 wheel -5 text:Models
 wait 10
-wait-until text The last run on this mesh measured timeout 10
+wait-until text with the cells really there, asks for timeout 60
+assert file mesher/yplus.ini
+assert text Friction velocity
 screenshot $OUT/7_yplus_helper.png

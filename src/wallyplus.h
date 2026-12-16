@@ -66,3 +66,32 @@ double wp_pipe_cf(double Re);
    the target and the greatest to no more than 5 target; wall functions: the mean to the target, kept so the
    greatest stays under 300 when it can. 0 when nothing measured. */
 double wp_rescale(double h1Mesh, double avg, double max, double target, bool resolved);
+
+/* ---- what a run taught (2026-12-16): each wall's friction velocity from its measured y+ and the height its wall cells really
+   have (the prism layer check's mean, not the height the settings ask for: snappy scales the layers to each surface cell, and
+   where layers are missing the wall cell is far thicker; asked against measured sent the first cell the wrong way). Kept as a
+   ratio to the opening's friction velocity, which follows the speed and the fluid when they change, in mesher/yplus.ini, so it
+   still counts after the mesh it was measured on is gone. */
+#define WP_WALLS 64
+typedef struct {
+    char   name[64];
+    double k;             /* the wall's friction velocity over the governing opening's                */
+    double avg, max;      /* y+ as measured                                                          */
+    double h;             /* the wall cells' mean height then, m                                     */
+} WpWall;
+typedef struct {
+    int    n;
+    WpWall w[WP_WALLS];
+    double geo;           /* the part it was measured on (the caller's number; another part's is no use) */
+} WpCal;
+/* one wall's measurement; utauRef: the governing opening's friction velocity for that run. false: not usable */
+bool   wp_learn(WpCal *c, const char *wall, double avg, double max, double hMean, double nu, double utauRef);
+/* a wall's ratio; a wall never measured: the greatest measured (safe), or 1 when nothing was */
+double wp_wall_k(const WpCal *c, const char *wall);
+bool   wp_cal_save(const char *casePath, const WpCal *c);
+bool   wp_cal_load(const char *casePath, double geo, WpCal *c);   /* false: none, or another part's */
+
+/* the first cell for n walls (their friction velocities and areas) at one height everywhere. Resolved: the walls' mean y+ at
+   the target, and no wall of 2 % of the area or more over twice it. Wall functions: the mean at the target, the least-sheared
+   kept at 30 or more as long as the most-sheared stays under 300. 0: nothing to go on */
+double wp_first_cell(const double *utau, const double *area, int n, double nu, double target, bool resolved);

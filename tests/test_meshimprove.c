@@ -231,6 +231,40 @@ int main(int argc, char **argv)
     free(aj);
     { Str b; str_init(&b); ma_brief(&b, &m5, h, "1. The mesh on disk: 5 failed checks\n"); CHECK(strstr(b.s, "prism_layers") && strstr(b.s, "5 failed"), "the brief"); str_free(&b); }
 
+    /* the layers and the y+ (2026-12-16): the user's manifold, 5 layers at 1.3 that end at the corners (13 % whole there) */
+    {
+        MeshPass p; memset(&p, 0, sizeof p);
+        p.have = p.meshOk = true; p.nonOrtho = 64.5; p.lay = true; p.full = 0.885; p.bare = 0.005; p.corner = 0.42; p.grown = 4.6;
+        MeshPass w = p; w.full = 0.991; w.bare = 0.001; w.corner = 0.94; w.grown = 4.97; w.nonOrtho = 69;
+        CHECK(mi_clean(&p) && !mi_layers_ok(&p) && mi_layers_ok(&w) && mi_yplus_ok(&w), "which run on");
+        CHECK(mi_cmp(&w, &p) < 0 && mi_cmp(&p, &w) > 0, "layers round the corners win over 5 degrees");
+        MeshPass bad2 = w; bad2.meshOk = false; bad2.failed = 5; CHECK(mi_cmp(&p, &bad2) < 0, "a mesh that fails never wins");
+        MeshPass one = w; one.grown = 1; one.full = 1; CHECK(mi_cmp(&w, &one) < 0, "nor one layer everywhere over five");
+        MeshCfg q; memset(&q, 0, sizeof q);
+        q.mesher = MESHER_SNAPPY; q.base = 0.0025; q.targetPct = 100; q.minPct = 25; q.prism = true; q.layers = 5; q.prismPct = 95; q.stretch = 1.3; q.maxNonOrtho = 65; q.maxSkew = 4;
+        double hq = mesher_layer_cell(&q); MeshOverrides o2; mo_init(&o2); MiChange c2; unsigned sp = 0;
+        MiGoal tune = { .layersOnly = true }, gen = { 0 }, press = { .quality = true, .even = true, .finer = 2 };
+        CHECK(mi_next_goal(&p, &tune, 0, &q, hq, false, &o2, NULL, &c2) && c2.step == MI_LAY_WRAP && c2.layersOnly && q.layerWrap && q.layers == 5, "round the corners first (step %d)", c2.step);
+        sp |= 1u << c2.step;
+        /* the tuner only ever changes the layer stage, and ends */
+        int k = 0; MeshCfg z = q;
+        while (mi_next_goal(&p, &tune, sp, &z, hq, false, &o2, NULL, &c2) && k < 40) { CHECK(c2.layersOnly && z.layers >= 1, "layers only (step %d)", c2.step); sp |= 1u << c2.step; k++; }
+        CHECK(k < 40, "the tuner ends");
+        z = q; CHECK(!mi_next_goal(&w, &gen, 0, &z, hq, false, &o2, NULL, &c2), "a Generate with its layers right goes no further");
+        /* y+ 4 for resolved walls: a first layer a quarter as thick; these cells hold 0.12, so finer wall cells, when asked for */
+        MeshPass y = w; y.yHave = y.yRes = true; y.yGoal = 1; y.yMed = 4; y.yOn = 0.1;
+        CHECK(!mi_yplus_ok(&y) && mi_layer_score(&y) < mi_layer_score(&w), "the y+ counts");
+        z = q; CHECK(mi_next_goal(&y, &press, 1u << MI_LAY_WRAP | 1u << MI_LAY_FIT, &z, hq, false, &o2, NULL, &c2) && c2.step == MI_LAY_CELLS && !c2.layersOnly && z.targetPct < 100, "finer wall cells (step %d)", c2.step);
+        z = q; CHECK(!mi_next_goal(&y, &tune, 1u << MI_LAY_WRAP | 1u << MI_LAY_FIT | 1u << MI_LAY_FEWER, &z, hq, false, &o2, NULL, &c2) || c2.layersOnly, "the tuner doesn't refine");
+        /* t_yfix's remesh: 6 layers together, y+ 2.1, corners bare; one at a time the first would be thicker: y+ 5.9 */
+        MeshCfg b6 = q; b6.layerWrap = false; b6.layers = 6; b6.stretch = 1.3; b6.prismPct = 95;
+        MeshPass y2 = p; y2.corner = 0.09; y2.full = 0.96; y2.yHave = y2.yRes = true; y2.yGoal = 1; y2.yMed = 2.1; y2.yOn = 0.17;
+        z = b6; CHECK(!mi_next_goal(&y2, &gen, 0, &z, hq, false, &o2, NULL, &c2) || c2.step != MI_LAY_WRAP, "a Generate's own pass doesn't trade the y+ for the corners");
+        z = b6; CHECK(mi_next_goal(&y2, &press, 1u << MI_LAY_FIT | 1u << MI_LAY_FEWER, &z, hq, false, &o2, NULL, &c2) && c2.step == MI_LAY_CELLS && z.layerWrap && z.targetPct < 100, "Improve: both, on finer cells (step %d)", c2.step);
+        z = b6; CHECK(mi_next_goal(&y2, &tune, 0, &z, hq, false, &o2, NULL, &c2) && c2.step == MI_LAY_WRAP, "the tuner: the layers first");
+        mo_free(&o2);
+    }
+
     free(snap); free(l4); free(l1); free(ck);
     if (fails) { printf("%d failed\n", fails); return 1; }
     printf("ok\n");

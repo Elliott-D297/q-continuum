@@ -1,8 +1,10 @@
 /* wallyplus.c -- the first cell for a y+ from the part's openings and its flow: wallyplus.h */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "wallyplus.h"
+#include "pl_util.h"
 
 double wp_pipe_cf(double Re)
 {
@@ -97,4 +99,81 @@ double wp_rescale(double h1Mesh, double avg, double max, double target, bool res
     if (resolved) { if (max > 0) k = fmin(k, 5 * target / max); }
     else if (max > 0 && max * k > 300) k = fmax(30 / avg, 300 / max);   /* the mean stays >= 30 */
     return h1Mesh * k;
+}
+
+/* ---- what a run taught */
+bool wp_learn(WpCal *c, const char *wall, double avg, double max, double hMean, double nu, double utauRef)
+{
+    if (!(avg > 0) || !(hMean > 0) || !(nu > 0) || !(utauRef > 0) || !isfinite(avg)) return false;
+    int i = 0;
+    while (i < c->n && strcmp(c->w[i].name, wall)) i++;
+    if (i == c->n) { if (c->n >= WP_WALLS) return false; c->n++; }
+    WpWall *w = &c->w[i];
+    snprintf(w->name, sizeof w->name, "%s", wall);
+    w->avg = avg; w->max = max; w->h = hMean;
+    w->k = 2 * avg * nu / hMean / utauRef;
+    return true;
+}
+
+double wp_wall_k(const WpCal *c, const char *wall)
+{
+    if (!c || c->n < 1) return 1;
+    double m = 0;
+    for (int i = 0; i < c->n; i++) {
+        if (!strcmp(c->w[i].name, wall)) return c->w[i].k;
+        m = fmax(m, c->w[i].k);
+    }
+    return m > 0 ? m : 1;
+}
+
+#define CAL_FILE "mesher/yplus.ini"
+bool wp_cal_save(const char *casePath, const WpCal *c)
+{
+    char d[PL_PATH], p[PL_PATH];
+    pl_join(d, sizeof d, casePath, "mesher"); pl_mkdirs(d);
+    pl_join(p, sizeof p, casePath, CAL_FILE);
+    Str b; str_init(&b);
+    str_cat(&b, "# The walls' friction velocity from the last run's y+ (Q-Continuum's y+ helper and Improve the mesh use it).\n"
+                "# wall <name> = ratio to the governing opening's, y+ mean, y+ greatest, the wall cells' mean height then (m)\n");
+    str_catf(&b, "part = %.10g\n", c->geo);
+    for (int i = 0; i < c->n; i++) str_catf(&b, "wall %s = %.6g %.6g %.6g %.6g\n", c->w[i].name, c->w[i].k, c->w[i].avg, c->w[i].max, c->w[i].h);
+    bool ok = pl_write_file(p, b.s, b.len);
+    str_free(&b);
+    return ok;
+}
+
+bool wp_cal_load(const char *casePath, double geo, WpCal *c)
+{
+    memset(c, 0, sizeof *c);
+    char p[PL_PATH]; pl_join(p, sizeof p, casePath, CAL_FILE);
+    char *t = pl_read_file(p, NULL);
+    if (!t) return false;
+    for (char *line = t, *nl; line && *line; line = nl ? nl + 1 : NULL) {
+        nl = strchr(line, '\n'); if (nl) *nl = 0;
+        if (*line == '#') continue;
+        if (sscanf(line, "part = %lf", &c->geo) == 1) continue;
+        WpWall w; memset(&w, 0, sizeof w);
+        char *eq = strncmp(line, "wall ", 5) ? NULL : strstr(line, " = ");
+        if (!eq || eq == line + 4) continue;
+        snprintf(w.name, sizeof w.name, "%.*s", (int)(eq - line - 5), line + 5);
+        if (c->n < WP_WALLS && sscanf(eq + 3, "%lf %lf %lf %lf", &w.k, &w.avg, &w.max, &w.h) == 4 && w.k > 0 && isfinite(w.k)) c->w[c->n++] = w;
+    }
+    free(t);
+    if (c->n < 1 || fabs(c->geo - geo) > 1e-6 * fabs(geo)) { memset(c, 0, sizeof *c); return false; }
+    return true;
+}
+
+double wp_first_cell(const double *utau, const double *area, int n, double nu, double target, bool resolved)
+{
+    double A = 0, s = 0, lo = 0, hi = 0;
+    for (int i = 0; i < n; i++) if (utau[i] > 0 && area[i] > 0) { A += area[i]; s += area[i] * utau[i]; }
+    if (!(A > 0) || !(nu > 0) || !(target > 0)) return 0;
+    for (int i = 0; i < n; i++) {
+        if (!(utau[i] > 0) || area[i] < 0.02 * A) continue;
+        hi = fmax(hi, utau[i]); lo = lo > 0 ? fmin(lo, utau[i]) : utau[i];
+    }
+    double h = 2 * nu * target * A / s;
+    if (!(hi > 0)) return h;
+    if (resolved) return fmin(h, 4 * nu * target / hi);
+    return fmin(fmax(h, 60 * nu / lo), fmax(h, 600 * nu / hi));
 }

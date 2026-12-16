@@ -29,6 +29,14 @@ typedef struct {
     double nonOrtho, skew;  /* checkMesh's worst (NAN: not printed)                                   */
     bool   severe;          /* cells inside out, open cells, or faces near 90° non-orthogonal: not runnable as it is.
                                Otherwise checkMesh's failures (a few skewed faces) are worth improving, not losing the layers over */
+    /* from the prism layer check and the y+ the mesh's wall cells give (2026-12-16); lay, yHave: known */
+    bool   lay;
+    double full, bare;      /* the share of the wall's area with every layer asked for, and with none  */
+    double corner;          /* the layers at the sharp corners over those asked (lc_round_corners): do they carry on round it */
+    double grown;           /* layers, the wall's mean by area                                         */
+    int    why;             /* LY_* (layercheck.h)                                                     */
+    bool   yHave, yRes;     /* yRes: resolved walls (else wall functions)                              */
+    double yGoal, yMed, yOn;/* the y+ wanted; the layered wall's median; the share of the wall it suits */
     bool   strict;          /* meshed with snappy's quality limits held tighter than OpenFOAM's (mi_strict); shown only */
 } MeshPass;
 
@@ -46,6 +54,12 @@ long mi_defects(const char *log);
 bool mi_layer_cover(const char *log, double *asked, double *grown);
 /* a pass from its logs' texts (any may be NULL: not run) */
 void mi_read(const char *snapLog, const char *layerLog, const char *checkLog, MeshPass *p);
+/* the layers run on round the part (every layer on 90 % of the wall, 1 % bare at most, the corners at 70 % of theirs) and the y+
+   suits 80 % of the wall; each true when it isn't known */
+bool mi_layers_ok(const MeshPass *p);
+bool mi_yplus_ok(const MeshPass *p);
+/* how good the layers and the y+ are together, 0 to 1: continuity first, then the y+. */
+double mi_layer_score(const MeshPass *p);
 /* checkMesh passes, snappy left no defects (mi_defects) and no face is over 70° non-orthogonal (checkMesh's severe ones) */
 bool mi_clean(const MeshPass *p);
 /* <0: a is the better mesh. Severe first (inside-out cells), then cells inside out, failed checks, illegal faces; then,
@@ -72,6 +86,13 @@ enum { MI_STACK_1 = 0,      /* the layer stack held to one wall cell, the first 
                                foamToVTK after checkMesh); again: one more level there, at most 2 under the wall cell */
        MI_SMOOTH,           /* smoother refinement transitions: volume growth 1.2 to 1.1 to 1.07 (nCellsBetweenLevels 3,
                                5, 7), the whole mesh                                                                */
+       /* for the layers and the y+ (mi_next_goal; 2026-12-16, the user: "the main focus would be improving the continuation of
+          these layers ... around the object") */
+       MI_LAY_WRAP,         /* the layers grown one at a time and carried round sharp edges (MeshCfg.layerWrap)      */
+       MI_LAY_FIT,          /* a stack these cells take, its first layer as near the y+'s as they allow              */
+       MI_LAY_FEWER,        /* one layer fewer, the first thicker                                                    */
+       MI_LAY_EVEN,         /* the walls' surface cells all one size, the whole mesh                                 */
+       MI_LAY_CELLS,        /* the walls' surface cells finer, so a first layer thin enough for the y+ grows         */
        MI__STEPS };
 extern const char *const MI_STEP_NAME[MI__STEPS];
 /* a change that may go further each time it helps (else: used once) */
@@ -105,6 +126,15 @@ bool mi_hold_stack(MeshCfg *m, double h, double S);
    are one size as written (kept so, so the snapped mesh still fits a layers-only pass). spent: MI_* bits not to use again.
    fl: the faces the best pass's checkMesh flagged (NULL or none: no refinement there).
    A failing best: changes against what fails; a passing one: changes for quality. false: nothing left to try */
+typedef struct {
+    bool layersOnly;        /* only changes the layer stage can make on the kept snapped mesh: the layer tuner */
+    bool quality;           /* with the layers and the y+ reached (or nothing left for them), go on to the mesh's quality */
+    bool even;              /* the machine takes the mesh with even surface cells under the layers       */
+    int  finer;             /* levels the walls' surface cells may be refined for the y+ (0 none)        */
+} MiGoal;
+/* as mi_next, working toward the layers and the y+ too: a failing best as mi_next (a stack its cells can't take first), a
+   passing one for the layers, then the y+, then (quality) as mi_next */
+bool mi_next_goal(const MeshPass *best, const MiGoal *g, unsigned spent, MeshCfg *m, double h, bool even, MeshOverrides *ov, const MiFlagged *fl, MiChange *out);
 bool mi_next(const MeshPass *best, unsigned spent, MeshCfg *m, double h, bool even, MeshOverrides *ov, const MiFlagged *fl, MiChange *out);
 
 #endif

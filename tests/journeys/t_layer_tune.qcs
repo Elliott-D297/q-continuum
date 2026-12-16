@@ -1,0 +1,80 @@
+# The layer tuner (user request, 2026-12-16): "an iterator for just the prism layers, taking y+ into account", and layers that run
+# on round the corners. The small intake with 10 layers at 1.5 far too thin for its cells, grown all together: most of the wall lacks
+# some; Tune the layers redoes only the layer stage, grown one at a time, and keeps the best; the cells before the layers stay.
+budget p95 80 max 1500
+shell python3 "$QC_TESTS/tools/gen_mini_intake.py" $SB/ws/mini.stl && mkdir -p $SB/ws/lt/system && printf 'FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }\napplication simpleFoam;\nstartTime 0;\nendTime 10;\ndeltaT 1;\nwriteControl timeStep;\nwriteInterval 10;\n' > $SB/ws/lt/system/controlDict
+open $SB/ws/lt
+click nav:mesh
+wait-until page Mesh
+click text:STL mesher
+wait 5
+click stl-path
+enter $SB/ws/mini.stl
+wait 10
+click stl-next
+wait 3
+click stl-next
+wait 5
+click stl-name-kinds
+wait 5
+click stl-next
+wait 5
+click stl-nl
+key A ctrl
+enter 10
+wait 3
+click stl-pt
+key A ctrl
+enter 0.25
+wait 3
+click stl-ps
+key A ctrl
+enter 1.5
+wait 3
+wheel -8 text:Prism layers on the walls
+wait 3
+assert text Carry the layers round corners
+click stl-wrap
+wait 3
+screenshot $OUT/1_settings.png
+click stl-next
+wait 5
+click stl-nprocs
+key A ctrl
+enter 2
+wait 3
+click stl-improve
+wait 3
+click stl-gen
+wait-until job running timeout 20
+wait-until job finished timeout 900
+wait-until job idle timeout 60
+shell ! grep -q 'prism_layer_by_layer = 1' mesher/mesher.ini && ! grep -q nOuterIter system/snappyHexMeshDict && touch together.ok; stat -c %Y log.blockMesh > $OUT/block.before
+assert file together.ok
+wait 10
+click text:Quality
+wait-until text By wall timeout 60
+wheel -6 text:Every check passed
+wait 5
+screenshot $OUT/2_before.png
+click lc-tune
+wait-until text Tuning the layers timeout 60
+wait-until job running timeout 60
+screenshot $OUT/3_tuning.png
+wait-until not text Tuning the layers timeout 1800
+wait-until job idle timeout 60
+sleep 3
+screenshot $OUT/4_done.png
+shell cp mesher/mesher.ini mesher/improve/state log.checkMesh $OUT/; stat -c %Y log.blockMesh > $OUT/block.after; cmp $OUT/block.before $OUT/block.after && touch same.ok
+assert file same.ok
+assert log log.checkMesh Mesh OK.
+assert log mesher/mesher.ini prism_layer_by_layer = 1
+assert log mesher/improve/state lay
+shell awk '/^lay/ { if ($2 > b) b = $2; n++ } END { exit !(n > 1 && b > 0.95) }' mesher/improve/state && touch run.ok
+assert file run.ok
+click text:Quality
+wait 20
+wait-until text By wall timeout 60
+wheel -6 text:Every check passed
+wait 5
+screenshot $OUT/5_after.png

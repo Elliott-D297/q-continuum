@@ -9,7 +9,7 @@ static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); } } while (0)
 #define NEAR(a, b, rel, what) CHECK(fabs((double)(a) - (double)(b)) <= (rel) * fabs((double)(b)), "%s: %.6g, expected %.6g", what, (double)(a), (double)(b))
 
-int main(void)
+int main(int argc, char **argv)
 {
     /* Fanning Cf: laminar 16/Re; turbulent Haaland smooth, within 1 % of Blasius (f = 0.316 Re^-1/4) at Re 1e5 */
     NEAR(wp_pipe_cf(1000), 0.016, 1e-9, "laminar Cf at Re 1000");
@@ -67,6 +67,27 @@ int main(void)
     NEAR(wp_rescale(1e-4, 10, 30, 50, false), 5e-4, 1e-9, "functions: mean 10 to 50");
     NEAR(wp_rescale(1e-4, 100, 2000, 50, false), 0.3e-4, 1e-9, "functions: the greatest over 300, the mean kept at 30");
     CHECK(wp_rescale(1e-4, 0, 0, 1, true) == 0, "nothing measured");
+
+    /* what a run taught: u_tau = 2 y+ nu / h on each wall, over the opening's. nu 1.5e-5, h 1e-4, y+ 2 -> 0.6 m/s */
+    WpCal cal; memset(&cal, 0, sizeof cal); cal.geo = 123.456;
+    CHECK(wp_learn(&cal, "wall_1", 2, 5, 1e-4, 1.5e-5, 0.5) && wp_learn(&cal, "wall 2", 1, 3, 1e-4, 1.5e-5, 0.5), "learnt");
+    NEAR(wp_wall_k(&cal, "wall_1"), 1.2, 1e-9, "wall_1's ratio"); NEAR(wp_wall_k(&cal, "wall 2"), 0.6, 1e-9, "wall 2's");
+    NEAR(wp_wall_k(&cal, "other"), 1.2, 1e-9, "a wall never measured: the greatest"); CHECK(wp_wall_k(NULL, "x") == 1, "none: 1");
+    CHECK(!wp_learn(&cal, "bad", 0, 0, 1e-4, 1.5e-5, 0.5) && !wp_learn(&cal, "bad", 1, 1, 0, 1.5e-5, 0.5) && cal.n == 2, "nothing to learn from");
+    if (argc > 1) {
+        WpCal in2; char cs[1024]; snprintf(cs, sizeof cs, "%s/wallyplus", argv[1]);
+        CHECK(wp_cal_save(cs, &cal) && wp_cal_load(cs, 123.456, &in2) && in2.n == 2, "kept and read back");
+        NEAR(wp_wall_k(&in2, "wall 2"), 0.6, 1e-5, "a name with a space read back");
+        CHECK(!wp_cal_load(cs, 99, &in2), "another part's isn't used");
+    }
+    /* one first cell for walls of 0.6 (9/10 of the area) and 0.3 m/s: mean 0.57 -> h = 2 x 1.5e-5 / 0.57 */
+    double ut[3] = { 0.6, 0.3, 6 }, ar[3] = { 9, 1, 0 };
+    NEAR(wp_first_cell(ut, ar, 2, 1.5e-5, 1, true), 3e-5 / 0.57, 1e-9, "the mean at the target");
+    ut[1] = 6;                                             /* mean 1.14; the wall at 6 m/s would get 5.3: held to 2 */
+    NEAR(wp_first_cell(ut, ar, 2, 1.5e-5, 1, true), 1e-5, 1e-9, "no wall over twice it");
+    ut[1] = 0.1;                                           /* wall functions: the slow wall kept at 30 */
+    NEAR(wp_first_cell(ut, ar, 2, 1.5e-5, 50, false), 60 * 1.5e-5 / 0.1, 1e-9, "the slowest in the log layer");
+    CHECK(wp_first_cell(ut, ar, 0, 1.5e-5, 1, true) == 0, "no walls");
     if (fails) { printf("%d failed\n", fails); return 1; }
     printf("ok\n");
     return 0;

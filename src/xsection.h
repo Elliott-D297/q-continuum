@@ -23,6 +23,7 @@ typedef struct {
     int    nSeg;
     float *seg;
     int   *segPatch;
+    long  *segFace;                  /* the mesh face each segment is a cut (or an edge) of */
     int    nPatch;
     char   patch[XS_MAX_PATCHES][64];
     char   ptype[XS_MAX_PATCHES][24];
@@ -50,6 +51,7 @@ typedef struct {
     long   nTri;
     float *edge;         /* 6 floats per segment (each face's outline; shared edges appear twice) */
     int   *edgePatch;
+    long  *triFace;      /* the boundary face each triangle is part of, counted from the first boundary face (nInternal) */
     long   nEdge;
     int    nPatch;
     char   patch[MS_MAX_PATCHES][64];

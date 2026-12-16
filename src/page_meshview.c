@@ -10,6 +10,7 @@
 #include "orbit.h"
 #include "rlgl.h"
 #include "xsection.h"
+#include "layercheck.h"
 
 #define MAX_EDGES 600000                           /* face outlines drawn up to this many segments */
 
@@ -27,6 +28,8 @@ static struct {
     int       up;                                  /* the axis kept up, turned about (0 x, 1 y, 2 z; -1: the case's) */
     float     aspect, fitAspect;                   /* the view's width / height now, and when it was last fitted */
     bool      touched;                             /* turned or zoomed by hand since the fit: a resize leaves it alone */
+    bool      layers;                              /* coloured by the prism layers standing on each face */
+    const void *layersFor;                         /* the check the models are coloured by (NULL: patches) */
     double    themeSig;                            /* the theme colours the models were built in */
 } V = { .edges = true, .up = -1, .O = { .upAxis = 1, .spin = -1, .back = { 0.583f, 0.434f, 0.687f }, .up = { -0.281f, 0.900f, -0.333f } } };
 
@@ -55,7 +58,7 @@ static void unload_models(void)
 }
 
 /* one model per patch: three vertices per triangle, the colour shaded by a fixed light from above and the side */
-static void build_models(void)
+static void build_models(const LayerCheck *lc)
 {
     unload_models();
     const MeshSurf *m = &V.M;
@@ -79,7 +82,13 @@ static void build_models(void)
             const float *nr = &m->nrm[t * 3];
             float d = fabsf(nr[0] * L[0] + nr[1] * L[1] + nr[2] * L[2]);       /* two-sided: faces point either way */
             float k = 0.42f + 0.58f * d;
-            Color c = { (unsigned char)(base.r * k), (unsigned char)(base.g * k), (unsigned char)(base.b * k), 255 };
+            Color fc = base;
+            if (lc) {
+                long f = m->triFace[t]; int n = f < lc->nBnd ? lc->layers[f] : LC_NOT_WALL, asked = lc->asked;
+                for (int i = 0; i < lc->nPatch; i++) if (!strcmp(lc->p[i].name, m->patch[p])) asked = lc->p[i].asked;
+                fc = n == LC_NOT_WALL ? ui_mix(TH.surface2, TH.text3, 0.45f) : layercheck_color(n, asked);
+            }
+            Color c = { (unsigned char)(fc.r * k), (unsigned char)(fc.g * k), (unsigned char)(fc.b * k), 255 };
             memcpy(&mesh.vertices[v * 3], &m->tri[t * 9], sizeof(float) * 9);
             for (int q = 0; q < 3; q++) memcpy(&mesh.colors[(v + q) * 4], &c, 4);
             v += 3;
@@ -171,10 +180,13 @@ static void redraw(Rectangle r)
     V.dirty = false;
 }
 
+void meshview_layers(bool on) { V.layers = on; }
+
 void meshview_release(void)
 {
     unload_models();
     if (V.rtOk) { UnloadRenderTexture(V.rt); V.rtOk = false; }
+    V.layersFor = NULL;
     V.path[0] = 0;                                         /* switched on again: read the mesh afresh */
 }
 
@@ -188,14 +200,19 @@ float meshview_panel(Rectangle r, Case *c)
         pl_strlcpy(V.path, dir, sizeof V.path); V.mt = mt;
         ms_load(&V.M, dir, MAX_EDGES);
         memset(V.hidden, 0, sizeof V.hidden);
-        if (V.M.ok) { if (V.up < 0) { int su = stlmesh_up_axis(c); set_up(su >= 0 ? su : 1); } build_models(); V.touched = false; fit(); }
+        if (V.M.ok) { if (V.up < 0) { int su = stlmesh_up_axis(c); set_up(su >= 0 ? su : 1); } build_models(NULL); V.layersFor = NULL; V.touched = false; fit(); }
         else unload_models();
         V.dirty = true;
     }
     {   /* the patch colours are baked into the models: a theme change builds them again */
         double th = TH.dark ? 0.5 : 0;
         for (int i = 0; i < 10; i++) th += (TH.series[i].r * 3.0 + TH.series[i].g * 5.0 + TH.series[i].b * 7.0) * (i + 1);
-        if (V.M.ok && th != V.themeSig) { build_models(); V.dirty = true; }
+        /* by layers: the check of this same mesh (a region's isn't made) */
+        const char *why = NULL;
+        const LayerCheck *lc = V.layers && V.M.ok && !c->region[0] ? layercheck_get(c, &why) : NULL;
+        if (lc && lc->nBnd != V.M.nFaces - V.M.nInternal) lc = NULL;
+        if (V.M.ok && (th != V.themeSig || V.layersFor != (const void *)lc)) { build_models(lc); V.dirty = true; }
+        V.layersFor = lc;
         V.themeSig = th;
     }
     float y = r.y;
@@ -309,16 +326,29 @@ float meshview_panel(Rectangle r, Case *c)
             TH.dark ? (Color){ 200, 210, 230, 160 } : (Color){ 60, 70, 90, 170 });
     /* legend: click a patch to hide or show it */
     float lx = view.x + view.width + 14, ly = y;
+    if (!c->region[0]) {
+        static const char *by[] = { "Patches", "Prism layers" };
+        int k = V.layers;
+        if (ui_segmented(ui_id("mv-by"), (Rectangle){ lx, ly, lw, 32 }, by, 2, &k)) V.layers = k;
+        ui_tooltip((Rectangle){ lx, ly, lw, 32 }, "Colour the walls by patch, or by how many prism layers stand on each face");
+        ly += 42;
+        if (V.layers) {
+            const char *why = NULL; const LayerCheck *lc = layercheck_get(c, &why);
+            if (lc && lc->asked > 0) layercheck_scale(lx, ly, lw, lc->asked);
+            else ui_text_clip(F_REG, 12.5f, lc ? "No prism layers on the walls" : why ? why : "Counting the layers ...", lx, ly + 4, lw, TH.text3);
+            ly += 44;
+        }
+    }
     ui_text(F_SEMI, 13, ui_cap("Patches"), lx, ly, head_color());
     ly += 24;
-    Rectangle lr = { lx, ly, lw, view.height - 24 };
+    Rectangle lr = { lx, ly, lw, view.y + view.height - ly };
     static UiScroll ls;
     float top = ui_scroll_begin(&ls, lr), yy = top;
     for (int p = 0; p < m->nPatch; p++) {
         Rectangle row = { lx, yy, lw - 10, 40 };
         if (ui_row(ui_idn(ui_id("mv-patch"), p), row, false)) { V.hidden[p] = !V.hidden[p]; V.dirty = true; }
         ui_register(ui_idn(ui_id("mv-patch"), p), row, m->patch[p]);
-        Color pc = patch_color(p, m->ptype[p]);
+        Color pc = V.layersFor ? TH.text3 : patch_color(p, m->ptype[p]);   /* by layers: the patches have no colour of their own */
         ui_rect((Rectangle){ row.x + 8, row.y + 12, 14, 14 }, 4, V.hidden[p] ? ui_alpha(pc, 0.25f) : pc);
         ui_text_clip(F_MONO_MED, 12.5f, m->patch[p], row.x + 30, row.y + 4, row.width - 36, V.hidden[p] ? TH.text3 : TH.text);
         char sub[96]; pl_fmt_ui(sub, sizeof sub, "%s  ·  %ld faces%s", m->ptype[p], m->patchFaces[p], V.hidden[p] ? "  ·  hidden" : "");

@@ -591,6 +591,22 @@ static bool snapped_kept(Case *c)
     return pl_is_file(p);
 }
 
+/* alike but for minRefinementCells: when the refinement stops, which a mesh already made doesn't depend on (10 until 2026-12-16) */
+static bool same_text(const char *a, const char *ea, const char *b, const char *eb)
+{
+    static const char K[] = "minRefinementCells";
+    while (a < ea && b < eb) {
+        if (*a != *b) return false;
+        if ((size_t)(ea - a) > sizeof K && (size_t)(eb - b) > sizeof K && !strncmp(a, K, sizeof K - 1) && !strncmp(b, K, sizeof K - 1)) {
+            while (a < ea && *a != ';') a++;
+            while (b < eb && *b != ';') b++;
+            continue;
+        }
+        a++; b++;
+    }
+    return a == ea && b == eb;
+}
+
 /* the kept mesh still fits: made from the same surface, background and refinement as the dictionaries now written
    (everything but addLayersControls and the layers per patch the same); why not, when it doesn't */
 static bool snapped_fits(Case *c, char *why, int cap)
@@ -622,7 +638,7 @@ static bool snapped_fits(Case *c, char *why, int cap)
     for (size_t i = 0; same && i < sizeof KEYS / sizeof KEYS[0]; i++) {
         const FDEntry *ea = fd_child(&fa->root, KEYS[i]), *eb = fd_child(&fb->root, KEYS[i]);
         if (!ea != !eb) same = false;
-        else if (ea && (ea->end - ea->start != eb->end - eb->start || strncmp(fa->text + ea->start, fb->text + eb->start, (size_t)(ea->end - ea->start)))) same = false;
+        else if (ea && !same_text(fa->text + ea->start, fa->text + ea->end, fb->text + eb->start, fb->text + eb->end)) same = false;
     }
     fd_free(fa); fd_free(fb);
     if (!same) { snprintf(why, (size_t)cap, "The surface, refinement or snapping settings changed since the mesh was made: Generate the whole mesh"); return false; }
@@ -2357,6 +2373,44 @@ static void cells_short(char *out, size_t cap, double n)
 }
 
 /* ---------------------------------------------------------------------------- 5 Generate */
+/* how much work goes into the mesh (2026-12-16, the user: "make it optional, and allow me to select the number of iterations, or what
+   criteria the final mesh should have. Right now, just generating the mesh is taking forever"): the slow parts are each a choice here */
+static float improve_options(float x, float y, float w)
+{
+    MeshCfg *m = &STLP.m;
+    static bool open;
+    const float y0 = y;
+    if (layers_split()) {
+        const char *lab = "Grow the layers one at a time, so they run on round corners (that stage takes 2 to 6 times longer)";
+        if (ui_checkbox(ui_id("stl-wrap-gen"), (Rectangle){ x, y + 4, 24, 24 }, &m->layerWrap, lab)) sm_save_cfg();
+        y += 34;
+    }
+    if (ui_checkbox(ui_id("stl-improve"), (Rectangle){ x, y + 4, 24, 24 }, &m->improveOn, "Keep improving the mesh after Generate, pass after pass, until it is good enough")) {
+        sm_save_cfg();
+        if (m->improveOn) open = true;
+    }
+    y += 34;
+    y += ui_text_wrap(F_REG, 13, m->improveOn ? "Each pass changes one thing and takes about as long as the layers, or the whole mesh, did; the best is kept. It stops when the mesh is good enough or the passes run out."
+                                              : "Off: Generate meshes once. Improve the mesh and Tune the layers do the same when you press them.",
+                      (Rectangle){ x + 34, y, w - 34, 60 }, 19, TH.text3, true) + 8;
+    const char *bl = open ? "Hide passes and targets" : "Passes and targets";
+    float bw = ui_button_width(ICON_SLIDERS_HORIZONTAL, bl);
+    if (ui_button(ui_id("stl-want"), (Rectangle){ x, y, bw, 34 }, ICON_SLIDERS_HORIZONTAL, bl, BTN_GHOST)) open = !open;
+    y += 44;
+    if (open) {
+        double n = m->improve;
+        if (row_num(x, &y, w, "stl-improve-n", "Passes, at most", "For Generate, Improve the mesh and Tune the layers.", &n, "%g", 1, 12, NULL, NULL)) { m->improve = (int)lround(n); sm_save_cfg(); }
+        if (layers_split()) {
+            if (row_num(x, &y, w, "stl-want-full", "Wall with every layer", "At least this share of the wall's area. 0: don't mind.", &m->wantFull, "%g", 0, 100, "%", NULL)) sm_save_cfg();
+            if (row_num(x, &y, w, "stl-want-corner", "Layers kept at sharp corners", "At least this share of the layers asked for. 0: don't mind.", &m->wantCorner, "%g", 0, 100, "%", NULL)) sm_save_cfg();
+            if (row_num(x, &y, w, "stl-want-y", "Wall where the y+ is right", "At least this share of the wall's area. 0: don't mind.", &m->wantY, "%g", 0, 100, "%", NULL)) sm_save_cfg();
+        }
+        if (row_num(x, &y, w, "stl-want-ortho", "Worst non-orthogonality", "No face over this, 40 to 70 degrees. checkMesh has to pass as well, always.", &m->wantOrtho, "%g", 40, 70, "°", NULL)) sm_save_cfg();
+        y += 8;
+    }
+    return y - y0;
+}
+
 static float generate_step(Case *c, float x, float y, float w)
 {
     float y0 = y;
@@ -2460,9 +2514,17 @@ static float generate_step(Case *c, float x, float y, float w)
             if (e == b || *e || !isfinite(v) || v < 1 || v > 1024) ui_toast(TOAST_ERR, "Give a number of processes from 1 to 1024");
             else { STLP.m.meshProcs = (int)v; sm_save_cfg(); }
         }
+        int cores = A.env.nCpu; double cells = cells_estimate();
+        float tx = x + 178;
+        if (np <= 1 && cores > 2 && cells > 3e5 && !running) {   /* the user's manifold: 2.7 M cells meshed on one of 16 cores */
+            char lab[40]; pl_fmt_ui(lab, sizeof lab, "Use all %d cores", cores);
+            float bw2 = ui_button_width(ICON_CPU, lab);
+            if (ui_button(ui_id("stl-allcores"), (Rectangle){ tx, y - 1, bw2, 34 }, ICON_CPU, lab, BTN_SECONDARY)) { STLP.m.meshProcs = cores; sm_save_cfg(); }
+            tx += bw2 + 12;
+        }
         char t[200]; pl_fmt_ui(t, sizeof t, "%s (this machine has %d cores)", np > 1 ? "snappyHexMesh in parallel: decomposePar, -parallel, reconstructParMesh"
                                                                                        : "1: snappyHexMesh in serial; more runs it decomposed", A.env.nCpu);
-        ui_text_clip(F_REG, 12.5f, t, x + 178, y + 9, w - 178, TH.text3);
+        ui_text_clip(F_REG, 12.5f, t, tx, y + 9, w - (tx - x), TH.text3);
         y += 42;
     }
     const char *how = salome_mesher()
@@ -2500,21 +2562,7 @@ static float generate_step(Case *c, float x, float y, float w)
         if (ui_button(ui_id("stl-fail-retry"), (Rectangle){ x + 52 + lw, y + ch - 44, rw, 34 }, ICON_REFRESH_CW, "Try again", BTN_GHOST)) generate(c);
         y += ch + 14;
     }
-    if (!salome_mesher() && STLP.m.mesher == MESHER_SNAPPY && !STLP.m.twoD) {   /* iterative meshing (2026-12-14) */
-        bool on = STLP.m.improve > 0;
-        const char *lab = "Keep improving it (checkMesh, the layers, the y+): up to";
-        if (ui_checkbox(ui_id("stl-improve"), (Rectangle){ x, y + 4, 24, 24 }, &on, lab)) { STLP.m.improve = on ? (STLP.m.improve > 0 ? STLP.m.improve : 4) : 0; sm_save_cfg(); }
-        float tx = x + 24 + ui_text_w(F_REG, 13.5f, lab) + 10;
-        ui_disable(!on);
-        char b[16]; snprintf(b, sizeof b, "%d", STLP.m.improve > 0 ? STLP.m.improve : 4);
-        if (ui_input(ui_id("stl-improve-n"), (Rectangle){ tx, y, 52, 32 }, b, sizeof b, NULL, INPUT_MONO | INPUT_NUMERIC)) {
-            int v = atoi(b);
-            if (v < 1 || v > 12) ui_toast(TOAST_ERR, "Give a number of passes from 1 to 12"); else { STLP.m.improve = v; sm_save_cfg(); }
-        }
-        ui_disable(false);
-        ui_text_clip(F_REG, 13.5f, "more passes, each changing one thing; the best is kept", tx + 62, y + 8, w - (tx + 62 - x), TH.text2);
-        y += 44;
-    }
+    if (!salome_mesher() && STLP.m.mesher == MESHER_SNAPPY && !STLP.m.twoD) y += improve_options(x, y, w);
     y += meshimp_panel(c, x, y, w);
     if (running && !strcmp(A.cj->title, "Mesh")) {
         char t[200]; pl_fmt_ui(t, sizeof t, "Step %d of %d: %s. The Run page shows the log.", A.cj->cur + 1, A.cj->n,
@@ -2837,8 +2885,15 @@ bool stlmesh_cells_fit(Case *c, int finer, bool even)
     double n = mesher_estimate_calibrated(&t, &STLP.stl, mesh_calib(), NULL, NULL), avail = free_mb();
     return n > 0 && n <= 2e7 && avail > 0 && calc_mesh_mb_np(n, mesh_procs()) <= 0.8 * avail;
 }
-int stlmesh_improve_passes(Case *c) { sync_case(c); return STLP.loaded ? STLP.m.improve : 0; }
-void stlmesh_set_improve_passes(Case *c, int n) { sync_case(c); if (STLP.loaded) { STLP.m.improve = n; sm_save_cfg(); } }
+int stlmesh_improve_passes(Case *c) { sync_case(c); return STLP.loaded ? STLP.m.improve : 4; }
+bool stlmesh_improve_auto(Case *c) { sync_case(c); return STLP.loaded && STLP.m.improveOn; }
+void stlmesh_improve_want(Case *c, MiWant *w)
+{
+    sync_case(c);
+    if (STLP.loaded) *w = (MiWant){ STLP.m.wantFull / 100, STLP.m.wantCorner / 100, STLP.m.wantY / 100, STLP.m.wantOrtho };
+}
+/* the mesh before the layers is kept and is this mesh's: the layer stage can run alone */
+bool stlmesh_layers_alone(Case *c, char *why, int cap) { sync_case(c); return snapped_fits(c, why, cap); }
 /* a pass: these settings saved, then only the layers again (when the kept mesh before them still fits) or the whole mesh;
    false: no mesh job started */
 bool stlmesh_improve_pass(Case *c, const MeshCfg *m, bool layersOnly)
@@ -2857,7 +2912,13 @@ void stlmesh_reload_cfg(Case *c)
 {
     sync_case(c);
     MeshCfg t;
-    if (STLP.loaded && mesher_load(c->s.path, &t)) { STLP.m = t; STLP.gen++; }
+    if (STLP.loaded && mesher_load(c->s.path, &t)) {       /* a pass's settings back: not how the user has the passes run now */
+        const MeshCfg *n = &STLP.m;
+        t.improveOn = n->improveOn; t.improve = n->improve; t.meshProcs = n->meshProcs;
+        t.wantFull = n->wantFull; t.wantCorner = n->wantCorner; t.wantY = n->wantY; t.wantOrtho = n->wantOrtho;
+        STLP.m = t; STLP.gen++;
+        sm_save_cfg();
+    }
 }
 
 void stlmesh_plan_text(const WallLayerPlan *p, char *out, size_t cap)

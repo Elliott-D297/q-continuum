@@ -48,6 +48,6 @@ click text:Quality
 wait 4
 wheel -5 text:Every check passed
 wait 1
-assert text Layers standing
+wait-until text Layers standing timeout 60
 assert text Improve the quality
 screenshot $OUT/3_quality.png

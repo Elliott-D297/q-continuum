@@ -3,7 +3,7 @@
 # runners, tools/gen_mini_intake.py) meshed with a prism layer stack far thicker than its cells: the layers fold at the
 # runners' re-entrant edges. snappy's own guards against that (the medial-axis checks, the relaxed iterations) are taken
 # off in the Advanced panel's file, mesher/advanced.ini, so the layer stage leaves illegal faces (about 100, measured
-# 2026-12-14) as it did on the user's intake. With "Keep improving it" on (the default), each pass changes one thing
+# 2026-12-14) as it did on the user's intake. With "Keep improving the mesh after Generate" on (off by itself since 2026-12-16), each pass changes one thing
 # from where the last went wrong (a thinner stack keeping the first layer, then fewer layers ...) and the best is kept.
 budget p95 80 max 900
 shell python3 "$QC_TESTS/tools/gen_mini_intake.py" $SB/ws/mini.stl && mkdir -p $SB/ws/mi/system && printf 'FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }\napplication simpleFoam;\nstartTime 0;\nendTime 10;\ndeltaT 1;\nwriteControl timeStep;\nwriteInterval 10;\n' > $SB/ws/mi/system/controlDict && mkdir -p $SB/ws/mi/mesher && printf 'system/snappyHexMeshDict addLayersControls/maxThicknessToMedialRatio = 1\nsystem/snappyHexMeshDict addLayersControls/minMedialAxisAngle = 10\nsystem/snappyHexMeshDict addLayersControls/nRelaxedIter = 0\n' > $SB/ws/mi/mesher/advanced.ini
@@ -34,7 +34,15 @@ enter 300
 wait 3
 click stl-next
 wait 5
-assert text Keep improving it (checkMesh, the layers
+assert text Keep improving the mesh after Generate
+shell grep -q '^keep_improving = 0' mesher/mesher.ini && touch off.ok
+assert file off.ok
+note together, not one at a time: the case this was measured on, and minutes faster
+click stl-wrap-gen
+wait 3
+click stl-improve
+wait 3
+assert text Passes, at most
 screenshot $OUT/1_generate.png
 click stl-gen
 wait-until job running timeout 20
@@ -48,7 +56,7 @@ wait-until job idle timeout 60
 screenshot $OUT/4_done.png
 shell cp log.checkMesh $OUT/check.final; grep -E "^(prism|improve)" mesher/mesher.ini > $OUT/ini.final; ls mesher/improve/best > $OUT/best.ls 2>&1
 assert log log.checkMesh Mesh OK.
-assert log log.snappyLayers Finished meshing without any errors
+assert log mesher/improve/state good enough as asked
 note Generate's mesh had faces over 70° (checkMesh's severe ones); the kept best is the last pass (the clean one)
 assert text faces over 70
 assert text (best)

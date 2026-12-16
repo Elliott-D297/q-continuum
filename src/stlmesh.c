@@ -846,7 +846,8 @@ void mesher_defaults(MeshCfg *m, const Stl *s)
     m->twoD = false; m->normal2D = s ? stl_thin_axis(s) : 2;
     m->mesher = MESHER_SNAPPY;
     m->curvature = 36; m->surfGrowth = 1.3; m->volGrowth = 1.2; m->featureAngle = 30;
-    m->prism = true; m->layers = 3; m->stretch = 1.2; m->evenLayers = -1; m->layerWrap = true; m->improve = 4;
+    m->prism = true; m->layers = 3; m->stretch = 1.2; m->evenLayers = -1; m->layerWrap = true;
+    m->improveOn = false; m->improve = 4; m->wantFull = 90; m->wantCorner = 70; m->wantY = 80; m->wantOrtho = 70;
     m->maxNonOrtho = 65; m->maxSkew = 4;
     mesher_size_defaults(m, s, s ? stl_thickness(s) : 0);
 }
@@ -974,8 +975,15 @@ static bool mesher_load_file(const char *p, MeshCfg *m)
         m->locPicked = sscanf(w, "%lf %lf %lf", &v[0], &v[1], &v[2]) == 3 && isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
         if (m->locPicked) for (int k = 0; k < 3; k++) m->loc[k] = v[k]; }
     m->meshProcs = (int)ini_num(ini, "mesh_processes", 1);
+    /* until 2026-12-16 a Generate went on improving by default (improve_passes 4, 0: off). The user: "make it optional ... just
+       generating the mesh is taking forever": off unless asked for; an old file's own number (not the 4 it was given) counts as asking */
     m->improve = (int)ini_num(ini, "improve_passes", 4);
-    if (m->improve < 0 || m->improve > 12) m->improve = 4;
+    m->improveOn = ini_num(ini, "keep_improving", m->improve > 0 && m->improve != 4) != 0;
+    if (m->improve < 1 || m->improve > 12) m->improve = 4;
+    m->wantFull = fmin(100, fmax(0, ini_num(ini, "want_layers_pct", 90)));
+    m->wantCorner = fmin(100, fmax(0, ini_num(ini, "want_corners_pct", 70)));
+    m->wantY = fmin(100, fmax(0, ini_num(ini, "want_yplus_pct", 80)));
+    m->wantOrtho = fmin(70, fmax(40, ini_num(ini, "want_max_non_ortho", 70)));
     if (m->meshProcs < 1 || m->meshProcs > 1024) m->meshProcs = 1;
     m->nZones = (int)ini_num(ini, "zones", 0);
     if (m->nZones > STL_MAX_ZONES) m->nZones = STL_MAX_ZONES;
@@ -1038,7 +1046,10 @@ static void cfg_text(const MeshCfg *m, Str *bp, bool sig)
     if (!sig && m->meshProcs > 1)                          /* how it is run, not what it makes: not in the mesh's signature */
         str_catf(&b, "# snappyHexMesh on this many processes (decomposePar, -parallel, reconstructParMesh)\nmesh_processes = %d\n", m->meshProcs);
     if (!sig)                                              /* how it is made, not what: not in the signature either */
-        str_catf(&b, "# when checkMesh fails, up to this many more passes, each changing one thing (Mesh > Generate); 0: none\nimprove_passes = %d\n", m->improve);
+        str_catf(&b, "# Generate goes on by itself, pass after pass, each changing one thing (0: it meshes once); the most passes of a round;\n"
+                     "# good enough: every layer on this %% of the wall, the layers at sharp corners, the y+ right on this %% (0: don't mind), the worst face\n"
+                     "keep_improving = %d\nimprove_passes = %d\nwant_layers_pct = %g\nwant_corners_pct = %g\nwant_yplus_pct = %g\nwant_max_non_ortho = %g\n",
+                 m->improveOn, m->improve, m->wantFull, m->wantCorner, m->wantY, m->wantOrtho);
     str_catf(&b, "# zoneN = kind  a(x y z)  b(x y z)  radius  size_pct   (box: a = min, b = max; sphere: a = centre; cylinder: a, b = ends)\nzones = %d\n", m->nZones);
     for (int i = 0; i < m->nZones; i++) {
         const MeshZone *z = &m->zone[i];
@@ -1248,6 +1259,16 @@ double mesher_layer_rel(const MeshCfg *m, double *outer)
     double o = fmax(LAYER_OUTER_MIN, fmin(LAYER_OUTER_MAX, T * f));
     if (outer) *outer = o;
     return o / f;
+}
+/* snappy stops refining when this many cells or fewer are left to split. Its buffer of nCellsBetweenLevels round the surface creeps on
+   by a few dozen cells an iteration, up to 100 iterations ("this grows indefinitely", snappyRefineDriver.C): on the user's manifold
+   with 0.6 mm wall cells 95 iterations split 34 of 3.9 M cells each, 25 of the castellation's 31 minutes. 10, written here before,
+   never stopped it; 0.02 % of the cells does, and leaves the surface's own last stragglers (2026-12-16, docs/CALCULATORS.md) */
+static int min_refine_cells(const MeshCfg *m, const Stl *s)
+{
+    double core = 0;
+    if (!m->twoD) mesher_estimate_parts(m, s, &core, NULL);
+    return (int)fmin(2000, fmax(10, 2e-4 * core));
 }
 static int between_levels(double g) { return g <= 1.0 ? 6 : (int)fmax(1, fmin(8, lround(0.5 / (g - 1)))); }
 
@@ -2125,11 +2146,11 @@ static bool write_snappy(const char *casePath, const MeshCfg *m, const Stl *s, c
             str_catf(&b, "    zone%d\n    {\n        type searchableCylinder;\n        point1 (%.9g %.9g %.9g);\n        point2 (%.9g %.9g %.9g);\n        radius %.9g;\n    }\n",
                      i, z->a[0], z->a[1], z->a[2], z->b[0], z->b[1], z->b[2], z->r);
     }
-    str_catf(&b, "}\n\ncastellatedMeshControls\n{\n    maxLocalCells       2000000;\n    maxGlobalCells      100000000;\n    minRefinementCells  10;\n"
+    str_catf(&b, "}\n\ncastellatedMeshControls\n{\n    maxLocalCells       2000000;\n    maxGlobalCells      100000000;\n    minRefinementCells  %d;\n"
                  "    maxLoadUnbalance    0.10;\n    nCellsBetweenLevels %d;     // volume growth %g\n\n"
                  "    features\n    (\n        { file \"geometry.eMesh\"; level %d; }\n    );\n\n"
                  "    refinementSurfaces\n    {\n",
-             between_levels(m->volGrowth), m->volGrowth, L1);
+             min_refine_cells(m, s), between_levels(m->volGrowth), m->volGrowth, L1);
     for (int r = 0; r < s->nRegions; r++)
         if (mesher_region_meshed(m, s, r)) {
             /* under prism layers one size (even): snappy's layers collapse where the surface cells halve (at every facet

@@ -54,10 +54,21 @@ long mi_defects(const char *log);
 bool mi_layer_cover(const char *log, double *asked, double *grown);
 /* a pass from its logs' texts (any may be NULL: not run) */
 void mi_read(const char *snapLog, const char *layerLog, const char *checkLog, MeshPass *p);
-/* the layers run on round the part (every layer on 90 % of the wall, 1 % bare at most, the corners at 70 % of theirs) and the y+
-   suits 80 % of the wall; each true when it isn't known */
-bool mi_layers_ok(const MeshPass *p);
-bool mi_yplus_ok(const MeshPass *p);
+/* what a mesh has to reach to be good enough, the user's to set on Mesh > Generate (2026-12-16: "allow me to select ... what criteria
+   the final mesh should have"). Shares 0 to 1, 0: don't mind; NULL where one is taken: MI_WANT_DEFAULT */
+typedef struct {
+    double full;            /* the wall's share with every layer (and at most 1 % of it bare; more when full is under 90 %) */
+    double corner;          /* the layers at the sharp corners over those asked                        */
+    double y;               /* the wall's share the y+ suits                                           */
+    double ortho;           /* the worst non-orthogonality, degrees (at most 70: checkMesh's severe)    */
+} MiWant;
+extern const MiWant MI_WANT_DEFAULT;   /* 0.9, 0.7, 0.8, 70 */
+/* each true when it isn't known */
+bool mi_layers_ok(const MeshPass *p, const MiWant *w);
+bool mi_yplus_ok(const MeshPass *p, const MiWant *w);
+bool mi_ortho_ok(const MeshPass *p, const MiWant *w);
+/* good enough: checkMesh passed (mi_clean) and all three */
+bool mi_good(const MeshPass *p, const MiWant *w);
 /* how good the layers and the y+ are together, 0 to 1: continuity first, then the y+. */
 double mi_layer_score(const MeshPass *p);
 /* checkMesh passes, snappy left no defects (mi_defects) and no face is over 70° non-orthogonal (checkMesh's severe ones) */
@@ -131,6 +142,7 @@ typedef struct {
     bool quality;           /* with the layers and the y+ reached (or nothing left for them), go on to the mesh's quality */
     bool even;              /* the machine takes the mesh with even surface cells under the layers       */
     int  finer;             /* levels the walls' surface cells may be refined for the y+ (0 none)        */
+    const MiWant *want;     /* what is good enough (NULL: MI_WANT_DEFAULT)                              */
 } MiGoal;
 /* as mi_next, working toward the layers and the y+ too: a failing best as mi_next (a stack its cells can't take first), a
    passing one for the layers, then the y+, then (quality) as mi_next */

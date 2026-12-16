@@ -166,7 +166,7 @@ void yfix_tick(void)
        intake, 2026-12-14: 4 layers 3 cells thick, 40 cells inside out, and simpleFoam stopped on a floating point exception) */
     YF.stage = YF_IDLE;
     if (YF.remesh && !meshimp_ok(c->s.path)) {
-        ui_toast(TOAST_WARN, "y+ fix: the new mesh has cells inside out even after improving it (Mesh > Generate has the passes), so the run was not started");
+        ui_toast(TOAST_WARN, "y+ fix: the new mesh has cells inside out, so the run was not started: Improve the mesh on Mesh > Generate works on it");
         return;
     }
     if (!setup_write_case(c)) { ui_toast(TOAST_WARN, "y+ fix: the case files were not written for the new mesh, so the run was not started"); return; }

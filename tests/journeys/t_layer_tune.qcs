@@ -43,7 +43,12 @@ click stl-nprocs
 key A ctrl
 enter 2
 wait 3
-click stl-improve
+note the improving is off by itself: one mesh
+click stl-want
+wait 3
+assert text Wall with every layer
+screenshot $OUT/1b_targets.png
+click stl-want
 wait 3
 click stl-gen
 wait-until job running timeout 20
@@ -67,6 +72,7 @@ sleep 3
 screenshot $OUT/4_done.png
 shell cp mesher/mesher.ini mesher/improve/state log.checkMesh $OUT/; stat -c %Y log.blockMesh > $OUT/block.after; cmp $OUT/block.before $OUT/block.after && touch same.ok
 assert file same.ok
+assert log mesher/mesher.ini keep_improving = 0
 assert log log.checkMesh Mesh OK.
 assert log mesher/mesher.ini prism_layer_by_layer = 1
 assert log mesher/improve/state lay
@@ -78,3 +84,21 @@ wait-until text By wall timeout 60
 wheel -6 text:Every check passed
 wait 5
 screenshot $OUT/5_after.png
+note the settings changed since: the tuner says so and leaves the mesh alone (the user's manifold, 2026-12-16: it remeshed the whole part)
+shell stat -c %Y constant/polyMesh/owner > $OUT/owner.before
+click text:STL mesher
+wait 5
+click stl-wrap-gen
+wait 5
+click text:Quality
+wait 20
+wait-until text By wall timeout 60
+wheel -6 text:Every check passed
+wait 5
+click lc-tune
+wait 10
+screenshot $OUT/6_refused.png
+assert text The mesh settings changed since this mesh was made
+assert not job running
+shell stat -c %Y constant/polyMesh/owner > $OUT/owner.after; cmp $OUT/owner.before $OUT/owner.after && touch alone.ok
+assert file alone.ok

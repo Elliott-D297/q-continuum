@@ -42,8 +42,6 @@ click stl-nprocs
 key A ctrl
 enter 2
 wait 3
-click stl-improve
-wait 3
 click stl-gen
 wait-until job running timeout 20
 wait-until job finished timeout 900

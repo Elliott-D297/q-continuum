@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "meshimprove.h"
 #include "meshagent.h"
 #include "pl_util.h"
@@ -236,7 +237,7 @@ int main(int argc, char **argv)
         MeshPass p; memset(&p, 0, sizeof p);
         p.have = p.meshOk = true; p.nonOrtho = 64.5; p.lay = true; p.full = 0.885; p.bare = 0.005; p.corner = 0.42; p.grown = 4.6;
         MeshPass w = p; w.full = 0.991; w.bare = 0.001; w.corner = 0.94; w.grown = 4.97; w.nonOrtho = 69;
-        CHECK(mi_clean(&p) && !mi_layers_ok(&p) && mi_layers_ok(&w) && mi_yplus_ok(&w), "which run on");
+        CHECK(mi_clean(&p) && !mi_layers_ok(&p, NULL) && mi_layers_ok(&w, NULL) && mi_yplus_ok(&w, NULL), "which run on");
         CHECK(mi_cmp(&w, &p) < 0 && mi_cmp(&p, &w) > 0, "layers round the corners win over 5 degrees");
         MeshPass bad2 = w; bad2.meshOk = false; bad2.failed = 5; CHECK(mi_cmp(&p, &bad2) < 0, "a mesh that fails never wins");
         MeshPass one = w; one.grown = 1; one.full = 1; CHECK(mi_cmp(&w, &one) < 0, "nor one layer everywhere over five");
@@ -253,7 +254,7 @@ int main(int argc, char **argv)
         z = q; CHECK(!mi_next_goal(&w, &gen, 0, &z, hq, false, &o2, NULL, &c2), "a Generate with its layers right goes no further");
         /* y+ 4 for resolved walls: a first layer a quarter as thick; these cells hold 0.12, so finer wall cells, when asked for */
         MeshPass y = w; y.yHave = y.yRes = true; y.yGoal = 1; y.yMed = 4; y.yOn = 0.1;
-        CHECK(!mi_yplus_ok(&y) && mi_layer_score(&y) < mi_layer_score(&w), "the y+ counts");
+        CHECK(!mi_yplus_ok(&y, NULL) && mi_layer_score(&y) < mi_layer_score(&w), "the y+ counts");
         z = q; CHECK(mi_next_goal(&y, &press, 1u << MI_LAY_WRAP | 1u << MI_LAY_FIT, &z, hq, false, &o2, NULL, &c2) && c2.step == MI_LAY_CELLS && !c2.layersOnly && z.targetPct < 100, "finer wall cells (step %d)", c2.step);
         z = q; CHECK(!mi_next_goal(&y, &tune, 1u << MI_LAY_WRAP | 1u << MI_LAY_FIT | 1u << MI_LAY_FEWER, &z, hq, false, &o2, NULL, &c2) || c2.layersOnly, "the tuner doesn't refine");
         /* t_yfix's remesh: 6 layers together, y+ 2.1, corners bare; one at a time the first would be thicker: y+ 5.9 */
@@ -263,6 +264,40 @@ int main(int argc, char **argv)
         z = b6; CHECK(mi_next_goal(&y2, &press, 1u << MI_LAY_FIT | 1u << MI_LAY_FEWER, &z, hq, false, &o2, NULL, &c2) && c2.step == MI_LAY_CELLS && z.layerWrap && z.targetPct < 100, "Improve: both, on finer cells (step %d)", c2.step);
         z = b6; CHECK(mi_next_goal(&y2, &tune, 0, &z, hq, false, &o2, NULL, &c2) && c2.step == MI_LAY_WRAP, "the tuner: the layers first");
         mo_free(&o2);
+    }
+
+    /* what is good enough, as the user has it (2026-12-16) */
+    {   MeshPass p; memset(&p, 0, sizeof p);
+        p.have = p.meshOk = true; p.nonOrtho = 66; p.skew = 3; p.layerIllegal = 0; p.lay = true; p.full = 0.885; p.bare = 0.005; p.corner = 0.42; p.grown = 4.6;
+        p.yHave = p.yRes = true; p.yGoal = 1; p.yMed = 4; p.yOn = 0.1;
+        MiWant any = { 0, 0, 0, 70 }, some = { 0.85, 0.4, 0, 70 }, flat = { 0, 0, 0, 60 }, half = { 0.5, 0, 0, 70 };
+        CHECK(!mi_good(&p, NULL) && mi_good(&p, &any) && mi_good(&p, &some) && !mi_good(&p, &flat), "the targets decide");
+        MeshPass b = p; b.bare = 0.04; CHECK(!mi_good(&b, &some) && mi_good(&b, &half), "bare wall goes with how much was asked");
+        MeshPass f = p; f.meshOk = false; f.failed = 1; CHECK(!mi_good(&f, &any), "checkMesh has to pass whatever was asked");
+        MeshCfg q; memset(&q, 0, sizeof q);
+        q.mesher = MESHER_SNAPPY; q.base = 0.0025; q.targetPct = 100; q.minPct = 25; q.prism = true; q.layers = 5; q.prismPct = 95; q.stretch = 1.3; q.maxNonOrtho = 65; q.maxSkew = 4;
+        double h = mesher_layer_cell(&q); MeshOverrides o; mo_init(&o); MiChange c; MeshCfg z = q;
+        MiGoal g = { .want = &any }; CHECK(!mi_next_goal(&p, &g, 0, &z, h, false, &o, NULL, &c), "nothing asked for: nothing to change");
+        g.want = &flat; z = q; CHECK(mi_next_goal(&p, &g, 0, &z, h, false, &o, NULL, &c) && c.step == MI_QUAL_NONORTHO && c.layersOnly, "flatter faces asked for (step %d)", c.step);
+        g.layersOnly = true; z = q; CHECK(!mi_next_goal(&p, &g, 1u << MI_QUAL_NONORTHO, &z, h, false, &o, NULL, &c), "the tuner leaves the rest of the mesh");
+        mo_free(&o);
+    }
+
+    /* an older case's mesher.ini: the 4 it was given isn't a choice, another number is; the targets round-trip */
+    {   char d[] = "/tmp/qc-mi-XXXXXX", p[PL_PATH], md[PL_PATH];
+        CHECK(mkdtemp(d) != NULL, "a folder");
+        pl_join(md, sizeof md, d, "mesher"); pl_mkdirs(md); pl_join(p, sizeof p, md, "mesher.ini");
+        static const struct { const char *s; bool on; int n; } OLD[] = { { "improve_passes = 4\n", false, 4 }, { "improve_passes = 0\n", false, 4 }, { "improve_passes = 7\n", true, 7 }, { "", false, 4 } };
+        for (int i = 0; i < 4; i++) {
+            char t[200]; int n = snprintf(t, sizeof t, "[mesher]\nstl = x.stl\nbase_size = 0.01\n%s", OLD[i].s);
+            pl_write_file(p, t, (size_t)n);
+            MeshCfg m; memset(&m, 0, sizeof m);
+            CHECK(mesher_load(d, &m) && m.improveOn == OLD[i].on && m.improve == OLD[i].n && m.wantFull == 90 && m.wantOrtho == 70, "old file %d: on %d, %d passes", i, m.improveOn, m.improve);
+            m.improveOn = !m.improveOn; m.improve = 4; m.wantFull = 0; m.wantCorner = 55; m.wantY = 100; m.wantOrtho = 62.5;
+            MeshCfg r; memset(&r, 0, sizeof r);
+            CHECK(mesher_save(d, &m) && mesher_load(d, &r) && r.improveOn == m.improveOn && r.improve == 4 && r.wantFull == 0 && r.wantCorner == 55 && r.wantY == 100 && r.wantOrtho == 62.5, "kept as set");
+        }
+        remove(p); rmdir(md); rmdir(d);
     }
 
     free(snap); free(l4); free(l1); free(ck);

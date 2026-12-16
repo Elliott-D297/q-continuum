@@ -118,7 +118,11 @@ typedef struct {
     bool   locPicked;       /* the point in the fluid (locationInMesh) chosen by hand: loc, else worked out    */
     double loc[3];
     int    meshProcs;       /* snappyHexMesh on this many processes (decomposePar, -parallel, reconstructParMesh); 0, 1 serial */
-    int    improve;         /* snappy: passes after Generate's own when checkMesh fails (meshimprove.h); 0 none. Not in the signature */
+    /* iterative meshing (meshimprove.h); how the mesh is made, not what: none of it is in the signature */
+    bool   improveOn;       /* snappy: Generate goes on by itself, pass after pass, until the mesh is good enough; off: it meshes once */
+    int    improve;         /* the most passes a round makes (a Generate's own, Improve the mesh, Tune the layers), 1 to 12 */
+    double wantFull, wantCorner, wantY;   /* good enough: every layer on this % of the wall, the sharp corners' layers, the y+ right on this %; 0: don't mind */
+    double wantOrtho;       /* ... and no face over this non-orthogonality, degrees (70: checkMesh's severe ones) */
     int    surfRemesher;    /* SALOME on an STL: what remeshes coarse triangles, 0 NETGEN, 1 MMG        */
     double base;            /* base size, m                              */
     double targetPct, minPct;     /* surface sizes, % of base            */

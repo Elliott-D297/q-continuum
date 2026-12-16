@@ -419,8 +419,8 @@ bool  meshimp_ok(const char *casePath);             /* the case's mesh on disk p
 bool  meshimp_tune(Case *c);                        /* Tune the layers: the same loop with the layer stage only, toward continuous layers and the y+ */
 bool  meshimp_start(Case *c);                       /* Improve the mesh: from the mesh on disk; false: nothing to do */
 float meshimp_panel(Case *c, float x, float y, float w);   /* the passes, on Mesh > Generate: the height used */
-int   stlmesh_improve_passes(Case *c);
-void  stlmesh_set_improve_passes(Case *c, int n);
+int   stlmesh_improve_passes(Case *c);               /* the most passes of a round */
+bool  stlmesh_improve_auto(Case *c);                 /* Generate goes on improving by itself */
 double stlmesh_region_perim(Case *c, const char *name, double *area);   /* an STL boundary's edge length, m, and area (0 none) */
 bool  stlmesh_gravity(Case *c, double g[3]);                 /* page_stlmesh.c: 9.81 m/s² down the mesher's up direction; false: no STL */
 int   stlmesh_up_axis(Case *c);                              /* page_stlmesh.c: the STL's up axis (0-2) in its view, -1: no STL */

@@ -123,7 +123,7 @@ The stack's thickness against its cells is what breaks the layers; snappy's own 
 ### Iterative meshing (2026-12-14)
 
 The user: "Allow for iterative meshing as well, trying to get the quality better and better". Mesh > Generate has
-**If checkMesh fails, keep improving it: up to N more passes** (on by default, 4; `improve_passes` in mesher.ini, not part
+**Keep improving the mesh after Generate** (off by itself since 2026-12-16; `keep_improving`, `improve_passes` in mesher.ini, not part
 of the mesh's signature) and, while the mesh on disk fails, **Improve the mesh**. Each pass changes one thing, chosen from
 where the last one went wrong (`meshimprove.c`), and the passes are listed with what each changed and what came out:
 
@@ -496,6 +496,30 @@ Round the corners isn't tried where the thicker first layer it needs takes a res
 the median is.
 **Tune the layers** (`mi-tune`, `lc-tune`) is the same loop with the layer stage only, on the kept snapped mesh.
 On the manifold: one pass, 88.5 to 97.0 % with every layer, corners 42 to 85 %, bare 0.5 to 0.1 %. Journey `t_layer_tune`.
+
+### What is optional, and why a Generate took forever (2026-12-16)
+
+The user: "make the prism layer iterative mesher optional, and allow me to select the number of iterations, or what criteria the
+final mesh should have. Right now, just generating the mesh is taking forever". On Mesh > Generate:
+
+- **Keep improving the mesh after Generate** (`keep_improving`): off, Generate meshes once. An older file's `improve_passes` counts as
+  on only when it isn't the 4 it was given.
+- **Grow the layers one at a time** (`prism_layer_by_layer`): the layer stage's 2 to 6 times.
+- **Passes and targets**: the most passes of a round (Generate's own, Improve the mesh, Tune the layers), and what is good enough
+  (`want_layers_pct` 90, `want_corners_pct` 70, `want_yplus_pct` 80, 0: don't mind; `want_max_non_ortho` 70, 40 to 70). checkMesh has to
+  pass always. At most 1 % of the wall bare, or a tenth of the share allowed to lack layers when that is more. `mi_good`.
+  None of it is in the mesh's signature, and putting a best mesh back leaves it as the user has it now.
+
+Where the time went on the manifold (0.625 mm wall cells, 2.7 M cells before the layers): 1842 s of refinement, some 1500 of them in 95
+iterations that each split 34 of 3.9 M cells. snappy's buffer of `nCellsBetweenLevels` round the surface creeps ("this grows
+indefinitely", `snappyRefineDriver.C`, `shellRefine`) until `minRefinementCells` or fewer are left, and 10 was always written. Now 0.02 %
+of the estimated cells, 10 to 2000 (`min_refine_cells`); in 2-D still 10. At 2.5 mm: 14 iterations, not 44, 733 k cells, not 744 k.
+The kept mesh still fits a layers-only pass whatever `minRefinementCells` says.
+
+It also ran on one of 16 cores: from 300 k cells on, **Use all N cores** stands by Processes.
+
+Tune and Improve now refuse when the settings aren't the mesh's. The cell size had been changed and Tune pressed: the first pass
+remeshed the whole part at 4.8 M cells (108 minutes) and the best went back with the new size in its settings.
 
 ### The y+ helper, audited (2026-12-16)
 

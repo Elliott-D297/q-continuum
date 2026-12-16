@@ -122,8 +122,16 @@ bool mi_clean(const MeshPass *p)
     return p->have && p->meshOk && p->failed == 0 && illegal_sum(p) == 0 && !(p->nonOrtho > 70);   /* checkMesh's severe faces */
 }
 
-bool mi_layers_ok(const MeshPass *p) { return !p->lay || (p->full >= 0.9 && p->bare <= 0.01 && p->corner >= 0.7); }
-bool mi_yplus_ok(const MeshPass *p) { return !p->yHave || p->yOn >= 0.8; }
+const MiWant MI_WANT_DEFAULT = { 0.9, 0.7, 0.8, 70 };
+bool mi_layers_ok(const MeshPass *p, const MiWant *w)
+{
+    if (!w) w = &MI_WANT_DEFAULT;
+    if (!p->lay) return true;
+    return p->full >= w->full - 1e-9 && (w->full <= 0 || p->bare <= fmax(0.01, 0.1 * (1 - w->full)) + 1e-9) && p->corner >= w->corner - 1e-9;
+}
+bool mi_yplus_ok(const MeshPass *p, const MiWant *w) { if (!w) w = &MI_WANT_DEFAULT; return !p->yHave || p->yOn >= w->y - 1e-9; }
+bool mi_ortho_ok(const MeshPass *p, const MiWant *w) { if (!w) w = &MI_WANT_DEFAULT; return isnan(p->nonOrtho) || p->nonOrtho <= w->ortho + 1e-9; }
+bool mi_good(const MeshPass *p, const MiWant *w) { return mi_clean(p) && mi_layers_ok(p, w) && mi_yplus_ok(p, w) && mi_ortho_ok(p, w); }
 
 /* the user's manifold (2026-12-16): 5 at 1.3 together 0.70, one at a time 0.93, 4 at 1.3 one at a time 0.92, 10 at 1.5 together
    under 0: five layers count as enough, so it isn't won by a single layer that stands everywhere */
@@ -408,9 +416,9 @@ static bool same_stack(const MeshCfg *a, const MeshCfg *b)
 
 /* the first layer the y+ wants, in wall cells as the settings count them (the mesh's own cells are finer here and thicker
    there; the ratio holds for all of them); 0: the y+ is fine, unknown, or not to be had from these cells */
-static double first_for_y(const MeshPass *p, const LcStack *s)
+static double first_for_y(const MeshPass *p, const LcStack *s, const MiWant *w)
 {
-    if (!p->yHave || !(p->yMed > 0) || mi_yplus_ok(p)) return 0;
+    if (!p->yHave || !(p->yMed > 0) || mi_yplus_ok(p, w)) return 0;
     double f = s->first * p->yGoal / p->yMed, lim = s->lim.first;
     if (p->yRes) return f >= lim ? f : p->yMed * lim / s->first <= 5 * p->yGoal && s->first > 1.05 * lim ? lim : 0;
     return p->yMed * fmin(0.75, f) / s->first >= 30 ? fmin(0.75, fmax(lim, f)) : 0;
@@ -426,7 +434,7 @@ static bool lay_step(int s, const MeshPass *p, const MiGoal *g, MeshCfg *t, doub
         if (t->layerWrap) return false;
         t->layerWrap = true;
         lc_stack(t, &now);
-        double f = first_for_y(p, &now);
+        double f = first_for_y(p, &now, g->want);
         if (!(f > 0 && lc_plan(t, h, f, 12))) lc_fix(t, h);
         /* grown alone the first layer is thicker (0.12 of its cell, not 0.05). Not when that takes a resolved wall's y+ out of its
            band (t_yfix, 2026-12-16: 2.1 to 5.9 for corners that were 1 % of the wall): finer wall cells give both (MI_LAY_CELLS).
@@ -435,16 +443,16 @@ static bool lay_step(int s, const MeshPass *p, const MiGoal *g, MeshCfg *t, doub
         double yThen = p->yMed * then.first / was_first;
         if (!g->layersOnly && p->yHave && p->yRes && yThen > 2 * p->yGoal && yThen > 1.3 * p->yMed) return false;
     } else if (s == MI_LAY_FIT) {
-        double f = first_for_y(p, &now);
+        double f = first_for_y(p, &now, g->want);
         if (f > 0) { if (!lc_plan(t, h, f, 12)) return false; }
-        else if (mi_layers_ok(p) && !p->severe) return false;
+        else if (mi_layers_ok(p, g->want) && !p->severe) return false;
         else if (!lc_fix(t, h)) return false;
     } else if (s == MI_LAY_FEWER) {
         double r = t->stretch > 1.0001 ? t->stretch : 1.0001, o = fmax(now.lim.outer, now.first * pow(r, t->layers - 1));
         int n = t->layers - 1;
         if (n < 3) { n = t->layers; o = fmax(o, 0.5); }    /* three layers or fewer stay, thicker */
         double f = o / pow(r, n - 1);
-        if (p->yHave && p->yRes && mi_yplus_ok(p) && p->yMed * f / now.first > 2 * p->yGoal) return false;   /* the y+ would go */
+        if (p->yHave && p->yRes && mi_yplus_ok(p, g->want) && p->yMed * f / now.first > 2 * p->yGoal) return false;   /* the y+ would go */
         t->layers = n; t->prismPct = 100 * f * (pow(r, n) - 1) / (r - 1) * h / t->base;
     } else if (s == MI_LAY_EVEN) {
         if (mesher_even_layers(t) || !g->even) return false;
@@ -453,7 +461,7 @@ static bool lay_step(int s, const MeshPass *p, const MiGoal *g, MeshCfg *t, doub
         snprintf(what, cap, "%s: the layered walls all at the minimum surface size, the whole mesh again", MI_STEP_NAME[s]);
         return true;
     } else {
-        if (!p->yHave || !p->yRes || !(p->yMed > 0) || mi_yplus_ok(p) || g->finer < 1) return false;
+        if (!p->yHave || !p->yRes || !(p->yMed > 0) || mi_yplus_ok(p, g->want) || g->finer < 1) return false;
         double f = now.first * p->yGoal / p->yMed;
         int d = 1;
         while (d < g->finer && f * pow(2, d) < now.lim.first) d++;
@@ -486,15 +494,17 @@ bool mi_next_goal(const MeshPass *p, const MiGoal *g, unsigned spent, MeshCfg *m
     int order[24], n = 0;
     bool only = g && g->layersOnly;
     if (g && canLayer && p->lay) {
-        if (clean && (!mi_layers_ok(p) || !mi_yplus_ok(p))) {
-            if (!mi_layers_ok(p)) order[n++] = MI_LAY_WRAP;
+        if (clean && (!mi_layers_ok(p, g->want) || !mi_yplus_ok(p, g->want))) {
+            if (!mi_layers_ok(p, g->want)) order[n++] = MI_LAY_WRAP;
             order[n++] = MI_LAY_FIT;
-            if (mi_layers_ok(p)) order[n++] = MI_LAY_WRAP;
-            if (!mi_layers_ok(p)) { order[n++] = MI_LAY_FEWER; if (!only && p->why == LY_STEPS) order[n++] = MI_LAY_EVEN; }
+            if (mi_layers_ok(p, g->want)) order[n++] = MI_LAY_WRAP;
+            if (!mi_layers_ok(p, g->want)) { order[n++] = MI_LAY_FEWER; if (!only && p->why == LY_STEPS) order[n++] = MI_LAY_EVEN; }
             if (!only) order[n++] = MI_LAY_CELLS;
         } else if (!clean && !snapAtFault) order[n++] = MI_LAY_FIT;
     }
-    if (clean && g && !g->quality) ;                       /* a Generate's own passes stop at the layers and the y+ */
+    if (clean && g && !g->quality) {                       /* a Generate's own passes stop at what was asked for */
+        if (!mi_ortho_ok(p, g->want)) { if (canLayer) order[n++] = MI_QUAL_NONORTHO; order[n++] = MI_QUAL_WHOLE; }
+    }
     else if (clean) {                                      /* quality: the limits lower, the layer stage first */
         if (canLayer) order[n++] = MI_QUAL_NONORTHO;
         order[n++] = MI_QUAL_WHOLE;

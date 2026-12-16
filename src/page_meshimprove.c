@@ -1,8 +1,9 @@
 /* page_meshimprove.c -- iterative meshing (2026-12-14, the user, after a y+ remesh gave a mesh failing 5 checks: "Allow
    for iterative meshing as well, trying to get the quality better and better").
 
-   After a Generate with snappyHexMesh in 3-D that fails checkMesh (or leaves snappy's illegal faces), up to the STL
-   mesher's improve_passes more passes run, each changing one thing chosen from where it went wrong (meshimprove.h): the
+   When "Keep improving the mesh after Generate" is on (off by itself since 2026-12-16: the user, "make it optional, and allow me to
+   select the number of iterations, or what criteria the final mesh should have"), a Generate with snappyHexMesh in 3-D that isn't
+   good enough (mi_good, by the case's own want_* settings) is followed by up to improve_passes more passes, each changing one thing chosen from where it went wrong (meshimprove.h): the
    layer stage again on the kept snapped mesh with a thinner stack, fewer layers, none; or the whole mesh with more
    snapping, then finer surface cells. The best pass so far is copied to mesher/improve/best (its polyMesh, settings,
    dictionaries and logs) and put back at the end when a later pass came out worse. Improve the mesh starts the same
@@ -251,14 +252,22 @@ static void load_flagged(const char *casePath, MiFlagged *f)
     flagged_walk(d, f, 0);
 }
 
-/* everything asked of it: checkMesh, the layers carried on round the part, the y+ */
-static bool done_pass(const MeshPass *p) { return mi_clean(p) && mi_layers_ok(p) && mi_yplus_ok(p); }
+/* everything asked of it: checkMesh, the layers carried on round the part, the y+, the worst face, as the case's settings have them */
+static const MiWant *want_now(void)
+{
+    static MiWant w;
+    w = MI_WANT_DEFAULT;
+    if (A.cs) stlmesh_improve_want(A.cs, &w);
+    return &w;
+}
+static bool done_pass(const MeshPass *p) { return mi_good(p, want_now()); }
 
 /* what this round may change. A Generate's own passes (not pressed for) stay on the cells it made; a round pressed for may
    refine them, as far as the machine's memory takes the mesh */
 static void goal_now(Case *c, MiGoal *g)
 {
     memset(g, 0, sizeof *g);
+    g->want = want_now();
     g->layersOnly = MI.tune; g->quality = MI.pressed && !MI.tune;
     if (g->quality) { g->even = stlmesh_cells_fit(c, 0, true); while (g->finer < 2 && stlmesh_cells_fit(c, g->finer + 1, false)) g->finer++; }
 }
@@ -289,8 +298,8 @@ static void after_pass(void)
     save_state();
     if (!A.cs || !same_case(A.cs->s.path)) { finish(NULL); return; }
     int limit = stlmesh_improve_passes(A.cs);
-    if (!MI.loop) {                                        /* a Generate watched: a round only when it fails */
-        if (done_pass(p) || !MI.applies || limit <= 0) { finish(NULL); return; }
+    if (!MI.loop) {                                        /* a Generate watched: a round only when asked to keep improving it */
+        if (!stlmesh_improve_auto(A.cs) || done_pass(p) || !MI.applies) { finish(NULL); return; }
         MI.loop = true; MI.round++; MI.roundStart = k; MI.quality = MI.tune = MI.pressed = false;
     }
     int made = k - MI.roundStart;
@@ -301,8 +310,8 @@ static void after_pass(void)
     }
     if (!MI.quality && done_pass(p) && made > 0) {
         char s[300], t[600]; mi_summary(p, s, sizeof s);
-        pl_fmt_ui(t, sizeof t, "The mesh passes checkMesh after %d pass%s, no faces over 70°%s: %s. Improve it again works on its quality", made, made == 1 ? "" : "es",
-                  p->lay && p->yHave ? ", the layers run on round the part and the y+ suits it" : p->lay ? ", the layers run on round the part" : "", s);
+        pl_fmt_ui(t, sizeof t, "The mesh passes checkMesh after %d pass%s, no faces over %g°, and is good enough as asked: %s. Improve it again works on its quality",
+                  made, made == 1 ? "" : "es", want_now()->ortho, s);
         finish_done(t);
         return;
     }
@@ -514,7 +523,7 @@ static void begin_round(Case *c)
         if (!MI.tune) { end_round(false); return; }
         MI.loop = false;
         char s[300], t[700]; mi_summary(&MI.pass[MI.best], s, sizeof s);
-        pl_fmt_ui(t, sizeof t, "%s: %s", done_pass(&MI.pass[MI.best]) ? "The layers already run on round the part and suit the y+"
+        pl_fmt_ui(t, sizeof t, "%s: %s", done_pass(&MI.pass[MI.best]) ? "The mesh is already good enough (Passes and targets, above, says what that takes)"
                   : "Nothing more the layer stage can change on these cells (Improve the mesh may refine them)", s);
         finish_done(t);
         return;
@@ -536,6 +545,15 @@ static bool start_round(Case *c, bool tune)
     }
     MeshCfg m; double h; bool even;
     if (!stlmesh_improve_cfg(c, &m, &h, &even)) { ui_toast(TOAST_WARN, "Improving works on snappyHexMesh meshes in 3-D made by the STL mesher"); return false; }
+    /* every pass starts from the settings, so they must be this mesh's. The user's manifold (2026-12-16): the cell size taken from 100 %
+       to 25 %, then Tune the layers: it remeshed the whole part at 4.8 M cells (108 minutes), and put back the old mesh with the new size
+       in its settings */
+    if (stlmesh_mesh_current(c) == 0) {
+        ui_toast(TOAST_WARN, "The mesh settings changed since this mesh was made: Generate mesh first, then %s works on that one", tune ? "Tune the layers" : "Improve the mesh");
+        return false;
+    }
+    char why[200];
+    if (tune && !stlmesh_layers_alone(c, why, sizeof why)) { ui_toast(TOAST_WARN, "The layers can't be tuned alone. %s", why); return false; }
     /* go on from the record when the mesh on disk is the one it ended on (a round ends with the best on disk) */
     bool goOn = same_case(c->s.path) && MI.n > 0 && MI.best >= 0 && MI.sig && MI.sig == sig_hash(c->s.path) ? true : load_state(c->s.path);
     if (!goOn) {
@@ -549,7 +567,6 @@ static bool start_round(Case *c, bool tune)
         MI.best = 0;
     }
     MI.pressed = true; MI.tune = tune; MI.loop = true; MI.why[0] = 0;
-    if (stlmesh_improve_passes(c) <= 0) stlmesh_set_improve_passes(c, 4);
     if (g_startAgent) { g_startAgent = false; MI.agentPending = true; }
     /* a round ends with the best on disk: its layers counted (again: the setup's y+ may be another now) */
     MI.stage = ST_CHECKING; MI.checkAt = GetTime() - 1; MI.fromStart = true;
@@ -685,12 +702,17 @@ static float agent_panel(Case *c, float x, float y, float w)
 /* what the passes aim at, with the y+ and where it comes from */
 static float goal_line(Case *c, float x, float y, float w)
 {
-    char t[500], h[32];
+    char t[700], h[32], g[200];
+    const MiWant *k = want_now();
     const YplusNow *o = yplus_now(c);
-    if (!o) pl_strlcpy(t, "Aims for: checkMesh passed, and the layers run on round the part. The y+ joins in once Physics > Setup has a turbulence model and an inlet speed.", sizeof t);
+    int n = snprintf(g, sizeof g, "checkMesh passed, no face over %g°", k->ortho);
+    if (k->full > 0) n += snprintf(g + n, sizeof g - (size_t)n, ", every layer on %g %% of the wall", 100 * k->full);
+    if (k->corner > 0) snprintf(g + n, sizeof g - (size_t)n, ", %g %% of the layers at sharp corners", 100 * k->corner);
+    if (k->y <= 0) pl_fmt_ui(t, sizeof t, "Good enough: %s.", g);
+    else if (!o) pl_fmt_ui(t, sizeof t, "Good enough: %s. The y+ joins in once Physics > Setup has a turbulence model and an inlet speed.", g);
     else {
         if (o->want < 1e-3) pl_fmt_ui(h, sizeof h, "%.3g µm", o->want * 1e6); else pl_fmt_ui(h, sizeof h, "%.3g mm", o->want * 1e3);
-        pl_fmt_ui(t, sizeof t, "Aims for: checkMesh passed, the layers run on round the part, then y+ ≈ %.3g (a first cell of %s, from %s%s).", o->g.target, h,
+        pl_fmt_ui(t, sizeof t, "Good enough: %s, y+ ≈ %.3g on %g %% (a first cell of %s, from %s%s).", g, o->g.target, 100 * k->y, h,
                   o->measured ? "the last run's y+" : TextFormat("%.3g m/s at %s", o->g.U, o->g.opening),
                   o->g.noLog ? "; this flow is too slow for wall functions, so the walls are resolved" : "");
     }

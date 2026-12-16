@@ -5,6 +5,7 @@
 #include <sys/types.h>
 #include "app.h"
 #include "stlmesh.h"
+#include "meshimprove.h"
 
 typedef struct {
     char   casePath[PL_PATH];   /* the case S and M belong to          */
@@ -61,6 +62,8 @@ void sm_view_panel(Rectangle view);
 bool stlmesh_improve_cfg(Case *c, MeshCfg *m, double *h, bool *even);
 bool stlmesh_improve_pass(Case *c, const MeshCfg *m, bool layersOnly);
 void stlmesh_reload_cfg(Case *c);
+void stlmesh_improve_want(Case *c, MiWant *w);           /* what the user counts as good enough */
+bool stlmesh_layers_alone(Case *c, char *why, int cap);  /* the layer stage can run by itself on the kept mesh; why not */
 bool stlmesh_cells_fit(Case *c, int finer, bool even);   /* the mesh with the surface that many levels finer, or even under the layers, fits this machine */
 float tune_button(Case *c, const char *id, float x, float y, const MeshCfg *m, float h, bool primary);
 

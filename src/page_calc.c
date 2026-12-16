@@ -97,7 +97,7 @@ static void fill_from_case(void)
     /* the length: an internal flow's most-sheared opening (its speed and hydraulic diameter from the STL, as the Setup
        page's y+ helper: wallyplus.h), an external part's size */
     double D = 0;
-    WpOut wo;
+    WpOut wo = { .gov = -1 };
     if (have && !ext) {
         for (int i = 0; i < s.nB; i++) {
             double a = 0, p = stlmesh_region_perim(c, s.b[i].name, &a);

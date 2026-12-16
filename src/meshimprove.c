@@ -57,7 +57,9 @@ long mi_defects(const char *t)
     if (!h) return n;
     long d = 0;
     const char *p = strchr(h, '\n');
-    while (p && *++p) {
+    while (p) {
+        p++;
+        if (!*p) break;
         const char *e = strchr(p, '\n');
         size_t L = e ? (size_t)(e - p) : strlen(p);
         const char *colon = memchr(p, ':', L);
@@ -80,7 +82,9 @@ bool mi_layer_cover(const char *t, double *asked, double *grown)
     const char *p = strchr(h, '\n');
     if (p) p = strchr(p + 1, '\n');                        /* past the dashes */
     double fa = 0, sa = 0, sg = 0;
-    while (p && *++p && *p != '\n') {
+    while (p) {
+        p++;
+        if (!*p || *p == '\n') break;
         char name[256]; double faces, target, mesh;
         if (sscanf(p, "%255s %lf %lf %lf", name, &faces, &target, &mesh) == 4 && faces > 0) { fa += faces; sa += faces * target; sg += faces * mesh; }
         p = strchr(p, '\n');

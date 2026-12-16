@@ -378,7 +378,7 @@ bool stl_region_perimeters(const Stl *s, double *per)
         for (size_t i = 0; i < cap; i++) ek[i] = -1;
         for (int t = 0; t < N; t++)
             for (int e = 0; e < 3; e++) {
-                int a = vid[3 * t + e], b = vid[3 * t + (e + 1) % 3];
+                int a = vid[3 * t + e], b = vid[3 * t + (e + 1) % 3];  // NOLINT(clang-analyzer-core.uninitialized.Assign): false positive, weld() fills 3 ids per triangle
                 if (a == b) continue;
                 if (a > b) { int x = a; a = b; b = x; }
                 int64_t key = (int64_t)a * nv + b;

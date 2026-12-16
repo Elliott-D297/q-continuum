@@ -25,7 +25,9 @@ bool lc_log_asked(const char *log, const char *patch, long faces, int *asked)
         const char *p = strstr(h, "\n-----");              /* the rows start after the dashes */
         if (!p || p - h > 400) continue;
         p = strchr(p + 1, '\n');
-        while (p && *++p && *p != '\n' && *p != '\r') {
+        while (p) {
+            p++;                                           /* past the line's end: the next row */
+            if (!*p || *p == '\n' || *p == '\r') break;
             long f; int n;
             if (!strncmp(p, patch, L) && p[L] == ' ' && sscanf(p + L, " %ld %d", &f, &n) == 2 && f == faces && n >= 0) { *asked = n; return true; }
             p = strchr(p, '\n');
@@ -41,7 +43,9 @@ long lc_log_first_try(const char *log, char *what, int cap)
     if (p) p = strstr(p, "Checking faces in error");
     if (p) p = strchr(p, '\n');
     long best = 0;
-    while (p && *++p) {
+    while (p) {
+        p++;
+        if (!*p) break;
         const char *e = strchr(p, '\n');
         size_t n = e ? (size_t)(e - p) : strlen(p);
         char line[256]; if (n >= sizeof line) n = sizeof line - 1;

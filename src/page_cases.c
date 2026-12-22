@@ -1167,6 +1167,10 @@ void page_new(Rectangle r)
             }
             ns++;
         }
+        /* the engine cylinder (docs/ENGINE_PLAN.md E1) */
+        // NOLINTNEXTLINE(bugprone-integer-division): row and column indices
+        engine_new_case_card((Rectangle){ x + (float)(ns % cols) * (cw + gap), y + (float)(ns / cols) * (chh + gap), cw, chh });
+        ns++;
         // NOLINTNEXTLINE(bugprone-integer-division): whole rows
         y += (float)((ns + cols - 1) / cols) * (chh + gap) + 18;
     }

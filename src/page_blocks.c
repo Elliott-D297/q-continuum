@@ -13,6 +13,7 @@
 #include <string.h>
 #include "app.h"
 #include "bmesh.h"
+#include "engmesh.h"
 #include "extrude.h"
 #include "precheck.h"
 #include "orbit.h"
@@ -27,6 +28,8 @@ static struct {
     char      why[420];
     bool      dirty;                  /* changed since read or written                                */
     int       tmpl;                   /* the template m comes from, -1: hand edits / the file          */
+    bool      eng;                    /* ... or the engine in E, engine.ini's (tmpl is -1 then)        */
+    EngineDef E;
     double    par[BT__N][BT_MAXPAR];
     char      err[300];
     long long sig;                    /* blockMeshDict's identity when read                           */
@@ -56,9 +59,11 @@ static void changed(void)
 
 static long long file_sig(const char *p) { FDSig s; return fd_sig(p, &s) ? s.sec * 1000003LL + s.nsec + s.size * 7 : 0; }
 
-/* mesher/blocks.ini: "template = pipe" and its settings, one "key = value" a line */
-static int ini_load(const char *casePath)
+/* mesher/blocks.ini: "template = pipe" and its settings, one "key = value" a line; "template = engine": its settings are
+   engine.ini's (*eng) */
+static int ini_load(const char *casePath, bool *eng)
 {
+    *eng = false;
     char p[PL_PATH]; pl_join(p, sizeof p, casePath, "mesher/blocks.ini");
     char *t = pl_read_file(p, NULL);
     if (!t) return -1;
@@ -66,6 +71,7 @@ static int ini_load(const char *casePath)
     for (char *l = strtok(t, "\n"); l; l = strtok(NULL, "\n")) {
         char k[64], v[128];
         if (sscanf(l, " %63[^= ] = %127s", k, v) != 2) continue;
+        if (!strcmp(k, "template") && !strcmp(v, "engine")) { *eng = true; continue; }
         if (!strcmp(k, "template")) { for (int i = 0; i < BT__N; i++) if (!strcmp(v, BM_TEMPLATES[i].key)) tm = i; continue; }
         if (tm >= 0) { int i = bm_template_par(tm, k); if (i >= 0) B.par[tm][i] = atof(v); }
     }
@@ -81,7 +87,7 @@ static void ini_save(const char *casePath)
     if (B.tmpl >= 0) {
         str_catf(&o, "template = %s\n", BM_TEMPLATES[B.tmpl].key);
         for (int i = 0; i < BM_TEMPLATES[B.tmpl].nPar; i++) str_catf(&o, "%s = %.17g\n", BM_TEMPLATES[B.tmpl].par[i].key, B.par[B.tmpl][i]);   /* exact: reloading compares the files */
-    } else str_cat(&o, "template = custom\n");
+    } else str_cat(&o, B.eng ? "template = engine\n" : "template = custom\n");
     pl_write_file(p, o.s, (size_t)o.len);
     str_free(&o);
 }
@@ -90,22 +96,23 @@ static void load(Case *c)
 {
     if (!B.m) { B.m = calloc(1, sizeof *B.m); defaults(); }
     pl_strlcpy(B.path, c->s.path, sizeof B.path);
-    B.have = B.fromFile = B.readOnly = B.dirty = false; B.why[0] = B.err[0] = 0; B.tmpl = -1; B.sel = B.selKind = -1;
+    B.have = B.fromFile = B.readOnly = B.dirty = false; B.why[0] = B.err[0] = 0; B.tmpl = -1; B.eng = false; B.sel = B.selKind = -1;
     B.fitted = B.touched = false;
     defaults();
     char p[PL_PATH]; pl_join(p, sizeof p, c->s.path, "system/blockMeshDict");
     B.sig = file_sig(p);
-    int tm = ini_load(c->s.path);
+    bool eng; int tm = ini_load(c->s.path, &eng);
+    eng_load(c->s.path, &B.E);
     FDFile *f = pl_is_file(p) ? fd_load(p) : NULL;
     if (f) {
         if (bm_read(f, B.m, B.why, sizeof B.why)) {
             B.have = B.fromFile = true;
             /* still the template's: the same text as it would write now */
-            if (tm >= 0) {
-                BmModel *t = malloc(sizeof *t); char e[200];
-                if (bm_template(tm, B.par[tm], t, e, sizeof e)) {
+            if (tm >= 0 || eng) {
+                BmModel *t = malloc(sizeof *t); char e[400];
+                if (eng ? eng_mesh_model(&B.E, t, e, sizeof e) : bm_template(tm, B.par[tm], t, e, sizeof e)) {
                     char *a = bm_write(t, NULL), *b = bm_write(B.m, NULL);
-                    if (!strcmp(a, b)) B.tmpl = tm;
+                    if (!strcmp(a, b)) { B.tmpl = tm; B.eng = eng; }
                     free(a); free(b);
                 }
                 free(t);
@@ -123,7 +130,20 @@ static void use_template(int t)
     if (bm_template(t, B.par[t], m, e, sizeof e)) { memcpy(B.m, m, sizeof *m); B.have = true; B.err[0] = 0; }
     else pl_strlcpy(B.err, e, sizeof B.err);
     free(m);
-    B.tmpl = t; B.dirty = true; B.fromFile = false;
+    B.tmpl = t; B.eng = false; B.dirty = true; B.fromFile = false;
+    changed();
+}
+
+/* the engine's cylinder, from B.E */
+static void use_engine(void)
+{
+    char e[1200];
+    BmModel *m = malloc(sizeof *m);
+    B.err[0] = 0;
+    if (engine_mesh_ok(&B.E, e, sizeof e) && eng_mesh_model(&B.E, m, e, sizeof e)) { memcpy(B.m, m, sizeof *m); B.have = true; }
+    else pl_strlcpy(B.err, e, sizeof B.err);
+    free(m);
+    B.eng = true; B.tmpl = -1; B.dirty = true; B.fromFile = false;
     changed();
 }
 
@@ -131,13 +151,15 @@ static void use_template(int t)
 static void hand_edit(void)
 {
     if (B.tmpl >= 0) ui_toast(TOAST_INFO, "Edited by hand: the %s template's settings no longer apply", BM_TEMPLATES[B.tmpl].name);
-    B.tmpl = -1; B.dirty = true; B.fromFile = false;
+    if (B.eng) ui_toast(TOAST_INFO, "Edited by hand: the engine's sizes no longer describe this mesh");
+    B.tmpl = -1; B.eng = false; B.dirty = true; B.fromFile = false;
     changed();
 }
 
 static bool save(Case *c, bool mesh)
 {
     if (!B.have) return false;
+    if (B.err[0] && (B.tmpl >= 0 || B.eng)) { ui_toast(TOAST_ERR, "Not written: %s", B.err); return false; }   /* the model is still the last good one */
     int errs = 0;
     for (int i = 0; i < B.nIs; i++) if (B.is[i].level >= 2) errs++;
     if (errs) { ui_toast(TOAST_ERR, "%d problem%s to fix first (the list under the tables)", errs, errs == 1 ? "" : "s"); return false; }
@@ -151,7 +173,7 @@ static bool save(Case *c, bool mesh)
     B.overwriteOk = false;
     bool ok;
     FDFile *f = pl_is_file(p) ? fd_load(p) : NULL;
-    if (f && B.tmpl < 0 && !B.readOnly) {
+    if (f && B.tmpl < 0 && !B.eng && !B.readOnly) {
         /* the tables: put the model back, the rest of the file as it was */
         BmModel *chk = malloc(sizeof *chk); char w[420];
         bool readable = bm_read(f, chk, w, sizeof w);
@@ -176,13 +198,14 @@ static bool save(Case *c, bool mesh)
             for (int i = 0; i < T->nPar && k < (int)sizeof note - 60; i++)
                 k += snprintf(note + k, sizeof note - (size_t)k, " %s %.6g%s%s;", T->par[i].key, B.par[B.tmpl][i], T->par[i].unit[0] ? " " : "", T->par[i].unit);
         }
-        char *txt = bm_write(B.m, note);
+        char *txt = B.eng ? eng_mesh_dict(&B.E, B.m) : bm_write(B.m, note);
         char sd[PL_PATH]; pl_join(sd, sizeof sd, c->s.path, "system"); pl_mkdirs(sd);
         ok = pl_write_file(p, txt, strlen(txt));
         free(txt);
     }
     if (f) fd_free(f);
     if (!ok) { ui_toast(TOAST_ERR, "Could not write system/blockMeshDict"); return false; }
+    if (B.eng && !eng_save(c->s.path, &B.E)) ui_toast(TOAST_ERR, "Could not write engine.ini: the mesh is written, its sizes are not");
     ini_save(c->s.path);
     B.dirty = false; B.fromFile = true; B.readOnly = false;
     B.sig = file_sig(p);
@@ -410,7 +433,7 @@ static float preview(Rectangle view)
 }
 
 /* ================================================================ the template form */
-static bool num_row(const char *id, float x, float y, float lw, float fw, const char *label, const char *unit, double *v, double lo, double hi)
+bool blocks_num_row(const char *id, float x, float y, float lw, float fw, const char *label, const char *unit, double *v, double lo, double hi)
 {
     ui_text_clip(F_REG, 13, label, x, y + 9, lw - 8, TH.text2);
     char b[48];
@@ -424,6 +447,22 @@ static bool num_row(const char *id, float x, float y, float lw, float fw, const 
     if (e == b || (e && *e) || !isfinite(d) || d < lo || d > hi) { ui_toast(TOAST_ERR, "Give a number from %g to %g", lo, hi); return false; }   /* NaN passes < and > */
     *v = d;
     return true;
+}
+
+/* Write and mesh, Write blockMeshDict, and what writing replaces */
+static float write_buttons(Case *c, float x, float fy, float fw)
+{
+    float y0 = fy;
+    float bw = ui_button_width(ICON_PLAY, "Write and mesh"), bw2 = ui_button_width(ICON_FILE_TEXT, "Write blockMeshDict");
+    ui_disable(A.cj->active || B.err[0]);
+    if (ui_button(ui_id("bk-mesh"), (Rectangle){ x, fy, bw, 38 }, ICON_PLAY, "Write and mesh", BTN_PRIMARY)) save(c, true);
+    if (ui_button(ui_id("bk-write"), (Rectangle){ x + bw + 10, fy, bw2, 38 }, ICON_FILE_TEXT, "Write blockMeshDict", BTN_SECONDARY)) save(c, false);
+    ui_disable(false);
+    fy += 50;
+    char p[PL_PATH]; pl_join(p, sizeof p, c->s.path, "system/blockMeshDict");
+    if (pl_is_file(p) && !B.fromFile)
+        fy += ui_text_wrap(F_REG, 12.5f, "Writing replaces system/blockMeshDict; the one there now is kept as blockMeshDict.bak (the very first as .orig).", (Rectangle){ x, fy, fw, 60 }, 18, TH.text3, true) + 8;
+    return fy - y0;
 }
 
 static float template_form(Case *c, float x, float y, float w)
@@ -441,7 +480,7 @@ static float template_form(Case *c, float x, float y, float w)
         double v = B.par[B.tmpl][i];
         bool first = !strcmp(P->key, "first");
         float fieldW = fminf(170, fw - lw - (first ? 100 : 0));
-        if (num_row(id, x, fy, lw, fieldW, P->label, P->unit, &v, P->lo, P->hi)) {
+        if (blocks_num_row(id, x, fy, lw, fieldW, P->label, P->unit, &v, P->lo, P->hi)) {
             B.par[B.tmpl][i] = v; use_template(B.tmpl);
         }
         if (P->hint[0]) ui_tooltip((Rectangle){ x, fy, lw - 8, 32 }, P->hint);
@@ -456,18 +495,23 @@ static float template_form(Case *c, float x, float y, float w)
     pl_fmt_ui(t, sizeof t, "%d blocks, %.0f cells. Makes: %s.", B.m->nb, bm_cells(B.m), T->patches);
     fy += ui_text_wrap(F_REG, 13, t, (Rectangle){ x, fy + 4, fw, 80 }, 19, TH.text2, true) + 14;
     if (B.err[0]) fy += ui_text_wrap(F_REG, 13, B.err, (Rectangle){ x, fy, fw, 80 }, 19, TH.err, true) + 10;
-    float bw = ui_button_width(ICON_PLAY, "Write and mesh"), bw2 = ui_button_width(ICON_FILE_TEXT, "Write blockMeshDict");
-    ui_disable(A.cj->active || B.err[0]);
-    if (ui_button(ui_id("bk-mesh"), (Rectangle){ x, fy, bw, 38 }, ICON_PLAY, "Write and mesh", BTN_PRIMARY)) save(c, true);
-    if (ui_button(ui_id("bk-write"), (Rectangle){ x + bw + 10, fy, bw2, 38 }, ICON_FILE_TEXT, "Write blockMeshDict", BTN_SECONDARY)) save(c, false);
-    ui_disable(false);
-    fy += 50;
-    char p[PL_PATH]; pl_join(p, sizeof p, c->s.path, "system/blockMeshDict");
-    if (pl_is_file(p) && !B.fromFile)
-        fy += ui_text_wrap(F_REG, 12.5f, "Writing replaces system/blockMeshDict; the one there now is kept as blockMeshDict.bak (the very first as .orig).", (Rectangle){ x, fy, fw, 60 }, 18, TH.text3, true) + 8;
+    fy += write_buttons(c, x, fy, fw);
     float py = wide ? y : fy + 6, ph = wide ? fmaxf(380, fy - y) : 380;
     preview((Rectangle){ wide ? x + fw + 24 : x, py, wide ? w - fw - 24 : w, ph });
     return fmaxf(fy, py + ph) - y0 + 10;
+}
+
+/* the engine's form and the cylinder beside it */
+static float engine_part(Case *c, float x, float y, float w)
+{
+    bool wide = w >= 900, ch = false;
+    float fw = wide ? 420 : w, fy = y;
+    fy += engine_form(&B.E, x, fy, fw, &ch);
+    if (ch) use_engine();
+    fy += write_buttons(c, x, fy, fw);
+    float py = wide ? y : fy + 6, ph = wide ? fminf(620, fmaxf(380, fy - y)) : 380;
+    preview((Rectangle){ wide ? x + fw + 24 : x, py, wide ? w - fw - 24 : w, ph });
+    return fmaxf(fy, py + ph) - y + 10;
 }
 
 /* ================================================================ the tables */
@@ -515,7 +559,7 @@ static float tables(float x, float y, float w)
     if (B.table == 0) {
         ui_text(F_REG, 12, "#     x                y                z   (before the scale)", x + 8, y, TH.text3);
         double sc = m->scale;
-        if (num_row("bk-scale", x + w - 260, y - 8, 70, 150, "scale", NULL, &sc, 1e-12, 1e12) && sc != m->scale) { m->scale = sc; hand_edit(); }
+        if (blocks_num_row("bk-scale", x + w - 260, y - 8, 70, 150, "scale", NULL, &sc, 1e-12, 1e12) && sc != m->scale) { m->scale = sc; hand_edit(); }
         y += 30;
         float cw = fminf(180, (w - 110) / 3);
         for (int i = 0; i < m->nv; i++) {
@@ -525,7 +569,7 @@ static float tables(float x, float y, float w)
                 for (int k = 0; k < 3; k++) {
                     double v = m->v[i][k];
                     char id[32]; snprintf(id, sizeof id, "bk-v%d-%d", i, k);
-                    if (num_row(id, x + 50 + k * (cw + 8) - 0, y, 0, cw, "", NULL, &v, -1e12, 1e12) && v != m->v[i][k]) { m->v[i][k] = v; hand_edit(); }
+                    if (blocks_num_row(id, x + 50 + k * (cw + 8) - 0, y, 0, cw, "", NULL, &v, -1e12, 1e12) && v != m->v[i][k]) { m->v[i][k] = v; hand_edit(); }
                 }
                 if (ui_button(ui_idn(ui_id("bk-vdel"), i), (Rectangle){ x + w - 36, y, 32, 32 }, ICON_TRASH_2, NULL, BTN_ICON)) del = i;
             }
@@ -794,9 +838,9 @@ static float extrude_section(Case *c, float x, float y, float w)
         ay += 42;
         int j = 3 - thin - X.axisDir;
         char lab[48]; snprintf(lab, sizeof lab, "The axis at %c =", "xyz"[j]);
-        num_row("ex-axat", ax, ay, lw, fminf(170, half - lw), lab, "m", &X.axisAt, -1e9, 1e9);
+        blocks_num_row("ex-axat", ax, ay, lw, fminf(170, half - lw), lab, "m", &X.axisAt, -1e9, 1e9);
         ay += 40;
-        num_row("ex-angle", ax, ay, lw, fminf(170, half - lw), "Wedge angle", "°", &X.angle, 0.1, 10);
+        blocks_num_row("ex-angle", ax, ay, lw, fminf(170, half - lw), "Wedge angle", "°", &X.angle, 0.1, 10);
         ay += 42;
         char t[300];
         pl_fmt_ui(t, sizeof t, "The mesh runs from %c = %.4g to %.4g: %s", "xyz"[j], lo[j], hi[j],
@@ -844,24 +888,24 @@ static float extrude_section(Case *c, float x, float y, float w)
     if (ui_segmented(ui_id("ex-model"), (Rectangle){ bx, by, fminf(420, half), 34 }, MOD, 3, &ms)) X.x.model = MODK[ms];
     by += 42;
     double nl = X.x.nLayers;
-    if (num_row("ex-layers", bx, by, lw, fminf(170, half - lw), "Layers", NULL, &nl, 1, 10000)) X.x.nLayers = (int)nl;
+    if (blocks_num_row("ex-layers", bx, by, lw, fminf(170, half - lw), "Layers", NULL, &nl, 1, 10000)) X.x.nLayers = (int)nl;
     by += 40;
-    num_row("ex-exp", bx, by, lw, fminf(170, half - lw), "Growth per layer", NULL, &X.x.expansion, 0.01, 100);
+    blocks_num_row("ex-exp", bx, by, lw, fminf(170, half - lw), "Growth per layer", NULL, &X.x.expansion, 0.01, 100);
     by += 40;
-    if (X.x.model != EX_SECTOR) { num_row("ex-thick", bx, by, lw, fminf(170, half - lw), "Thickness", "m", &X.x.thickness, 1e-12, 1e9); by += 40; }
+    if (X.x.model != EX_SECTOR) { blocks_num_row("ex-thick", bx, by, lw, fminf(170, half - lw), "Thickness", "m", &X.x.thickness, 1e-12, 1e9); by += 40; }
     if (X.x.model == EX_LINEAR_DIRECTION) {
         ui_text(F_REG, 13, "Direction", bx, by + 9, TH.text2);
-        for (int q = 0; q < 3; q++) { char id[24]; snprintf(id, sizeof id, "ex-dir%d", q); num_row(id, bx + lw + q * 72, by, 0, 64, "", NULL, &X.x.dir[q], -1e9, 1e9); }
+        for (int q = 0; q < 3; q++) { char id[24]; snprintf(id, sizeof id, "ex-dir%d", q); blocks_num_row(id, bx + lw + q * 72, by, 0, 64, "", NULL, &X.x.dir[q], -1e9, 1e9); }
         by += 40;
     }
     if (X.x.model == EX_SECTOR) {
         ui_text(F_REG, 13, "Point on the axis", bx, by + 9, TH.text2);
-        for (int q = 0; q < 3; q++) { char id[24]; snprintf(id, sizeof id, "ex-pt%d", q); num_row(id, bx + lw + q * 72, by, 0, 64, "", NULL, &X.x.point[q], -1e9, 1e9); }
+        for (int q = 0; q < 3; q++) { char id[24]; snprintf(id, sizeof id, "ex-pt%d", q); blocks_num_row(id, bx + lw + q * 72, by, 0, 64, "", NULL, &X.x.point[q], -1e9, 1e9); }
         by += 40;
         ui_text(F_REG, 13, "Axis direction", bx, by + 9, TH.text2);
-        for (int q = 0; q < 3; q++) { char id[24]; snprintf(id, sizeof id, "ex-ax%d", q); num_row(id, bx + lw + q * 72, by, 0, 64, "", NULL, &X.x.axis[q], -1e9, 1e9); }
+        for (int q = 0; q < 3; q++) { char id[24]; snprintf(id, sizeof id, "ex-ax%d", q); blocks_num_row(id, bx + lw + q * 72, by, 0, 64, "", NULL, &X.x.axis[q], -1e9, 1e9); }
         by += 40;
-        num_row("ex-sang", bx, by, lw, fminf(170, half - lw), "Angle", "°", &X.x.angle, 0.1, 360);
+        blocks_num_row("ex-sang", bx, by, lw, fminf(170, half - lw), "Angle", "°", &X.x.angle, 0.1, 360);
         by += 40;
     }
     ui_checkbox(ui_id("ex-flip"), (Rectangle){ bx, by + 4, 260, 22 }, &X.x.flip, "The other way (into the mesh's side)");
@@ -897,7 +941,7 @@ static float blocks_body(Case *c, float x, float y, float w)
     if (!B.m || strcmp(B.path, c->s.path) || (!B.dirty && file_sig(p) != B.sig)) load(c);   /* another case, or the file changed */
     if (SUG.tmpl >= 0 && !strcmp(SUG.path, c->s.path)) {        /* sent by "What mesh do I need?" */
         int t = SUG.tmpl; SUG.tmpl = -1;
-        if (B.dirty && B.tmpl < 0) ui_toast(TOAST_WARN, "The tables have changes not saved yet: click %s to replace them with the template", BM_TEMPLATES[t].name);
+        if (B.dirty && B.tmpl < 0 && !B.eng) ui_toast(TOAST_WARN, "The tables have changes not saved yet: click %s to replace them with the template", BM_TEMPLATES[t].name);
         else {
             int fi = bm_template_par(t, "first");
             if (fi >= 0 && SUG.first > 0) B.par[t][fi] = SUG.first;
@@ -927,7 +971,7 @@ static float blocks_body(Case *c, float x, float y, float w)
         Rectangle r = { x + (t % cols) * (cw + gap), y + (t / cols) * (ch + gap), cw, ch };
         bool sel = B.tmpl == t;
         if (ui_row(ui_idn(ui_id("bk-t"), t), r, sel)) {
-            if (B.dirty && B.tmpl < 0 && B.tmplArmed != t) {   /* unsaved hand edits: ask (a second click) before replacing them */
+            if (B.dirty && B.tmpl < 0 && !B.eng && B.tmplArmed != t) {   /* unsaved hand edits: ask (a second click) before replacing them */
                 B.tmplArmed = t;
                 ui_toast(TOAST_WARN, "The tables have changes not saved yet: click %s again to replace them with the template", BM_TEMPLATES[t].name);
             } else {
@@ -941,8 +985,23 @@ static float blocks_body(Case *c, float x, float y, float w)
         ui_text_clip(F_MED, 14, BM_TEMPLATES[t].name, r.x + 12, r.y + 10, r.width - 24, sel ? TH.text : TH.text2);
         ui_text_wrap(F_REG, 12, BM_TEMPLATES[t].what, (Rectangle){ r.x + 12, r.y + 32, r.width - 24, 44 }, 16, TH.text3, true);
     }
-    y += ((BT__N + cols - 1) / cols) * (ch + gap) + 8;
+    {   /* the engine's cylinder: a template whose settings are the engine's own (engine.ini) */
+        const int t = BT__N;
+        Rectangle r = { x + (t % cols) * (cw + gap), y + (t / cols) * (ch + gap), cw, ch };
+        if (ui_row(ui_id("bk-engine"), r, B.eng)) {
+            if (B.dirty && B.tmpl < 0 && !B.eng && B.tmplArmed != t) {
+                B.tmplArmed = t;
+                ui_toast(TOAST_WARN, "The tables have changes not saved yet: click Engine cylinder again to replace them");
+            } else if (!B.eng) { B.tmplArmed = -1; B.touched = false; use_engine(); }
+        }
+        ui_register(ui_id("bk-engine"), r, "Engine cylinder");
+        if (!B.eng) ui_rect_lines(r, TH.lcars ? 14 : 8, 1, TH.lineSoft);
+        ui_text_clip(F_MED, 14, "Engine cylinder", r.x + 12, r.y + 10, r.width - 24, B.eng ? TH.text : TH.text2);
+        ui_text_wrap(F_REG, 12, "One cylinder above its piston, from bore, stroke and compression ratio", (Rectangle){ r.x + 12, r.y + 32, r.width - 24, 44 }, 16, TH.text3, true);
+    }
+    y += ((BT__N + 1 + cols - 1) / cols) * (ch + gap) + 8;
     if (B.tmpl >= 0) y += template_form(c, x, y + 6, w) + 6;
+    if (B.eng) y += engine_part(c, x, y + 6, w) + 6;
     /* the blocks themselves */
     y += section_head(x, y + 6, w, "Blocks", "system/blockMeshDict as tables: vertices, hex blocks with their cells and [[grading]], curved edges, "
                                              "patches. Changes are checked as you go; Save writes them, the rest of the file kept.") + 6;
@@ -969,7 +1028,7 @@ static float blocks_body(Case *c, float x, float y, float w)
         }
         return y + 48 - y0;
     }
-    if (B.tmpl < 0) {                                       /* the preview here when no template form shows it */
+    if (B.tmpl < 0 && !B.eng) {                             /* the preview here when no template form shows it */
         float vh = fminf(460, fmaxf(320, w * 0.42f));
         y += preview((Rectangle){ x, y, w, vh }) + 10;
         bool lb = B.labels;

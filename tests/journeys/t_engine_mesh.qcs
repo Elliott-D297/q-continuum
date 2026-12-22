@@ -1,0 +1,89 @@
+# Engine plan E1: New case > Engine cylinder opens the block builder on the engine; the 2-D section meshes to Mesh OK with the
+# cells promised; a bowl, then the full 3-D cylinder by a cell budget; an impossible bowl says why and can't be written; the
+# sizes are back after another case was open; an edit in the tables ends the engine's hold on the mesh.
+budget p95 120 max 900
+click nav:new case
+wait 5
+wait 5
+hover starter-engine
+wait 5
+screenshot $OUT/0_new.png
+click starter-engine
+wait 15
+assert page Mesh
+assert text Engine cylinder
+assert file engine.ini
+assert text 500 cc swept
+screenshot $OUT/1_flat.png
+click bk-mesh
+wait-until job running timeout 10
+wait-until job finished timeout 40
+assert log log.checkMesh Mesh OK.
+assert log constant/polyMesh/boundary liner
+assert log constant/polyMesh/boundary piston
+assert log mesher/blocks.ini template = engine
+screenshot $OUT/2_meshed.png
+# the X15 with a bowl
+click en-x15
+wait 3
+click en-crown#1
+wait 3
+click en-bowld
+key A ctrl
+enter 80
+click en-bowlh
+key A ctrl
+enter 12
+wait 3
+screenshot $OUT/3_bowl.png
+# too big a bowl for the compression ratio: said, and not written
+click en-bowlh
+key A ctrl
+enter 60
+wait 3
+assert text holds more than the whole clearance volume
+screenshot $OUT/4_refused.png
+click en-bowlh
+key A ctrl
+enter 12
+wait 3
+assert not text holds more than the whole clearance volume
+# the whole cylinder, for 60 000 cells or fewer
+click en-mesh#1
+wait 3
+click en-start
+key A ctrl
+enter -30
+click en-budget
+key A ctrl
+enter 60000
+wait 5
+screenshot $OUT/5_3d.png
+click bk-mesh
+wait-until job running timeout 10
+wait-until job finished timeout 40
+assert log log.checkMesh Mesh OK.
+assert log engine.ini mesh = 3d
+assert log engine.ini crown = bowl
+assert log engine.ini start = -30
+screenshot $OUT/6_3d_meshed.png
+# another case and back: still the engine's, its sizes read from engine.ini
+click nav:cases
+wait 5
+click nav:new case
+wait 5
+click starter-engine
+wait 15
+assert text 500 cc swept
+open $SB/ws/engine
+wait 15
+page mesh
+wait 10
+screenshot $OUT/7_back.png
+assert text 2491 cc swept
+# a hand edit in the tables: the engine's form goes
+click bk-scale
+key A ctrl
+enter 2
+wait 5
+assert not text cc swept

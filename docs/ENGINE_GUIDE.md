@@ -12,7 +12,7 @@ are in degrees, with **0 at firing TDC** and negative values before it (−10 is
 | Section | Keys |
 |---|---|
 | `[engine]` | `study`: motored, combustion, knock, flame_speed, wall_heat, port_flow |
-| `[geometry]` | `bore`, `stroke`, `rod` (centre to centre), `compression_ratio`, `crown` (flat / bowl), `bowl_diameter`, `bowl_depth`, `mesh` (2d / 3d) |
+| `[geometry]` | `bore`, `stroke`, `rod` (centre to centre), `compression_ratio`, `crown` (flat / bowl), `bowl_diameter`, `bowl_depth`, `mesh` (2d / 3d), `cell_size` |
 | `[operating]` | `rpm`, `ivc`, `evo` (valve events, deg), `start`, `end` (CFD window), `pressure_ivc`, `temperature_ivc`, `polytropic_k` |
 | `[mixture]` | `fuel` (h2, ch4, c3h8, c8h18), `phi`, `residual` (mass fraction), `af_stoich` and `lhv` (`auto` = from the fuel) |
 | `[ignition]` | `spark` (deg), `spark_depth` (m below the head), `burn_duration`, `wiebe_a`, `wiebe_m` |
@@ -98,3 +98,34 @@ more than the clearance volume; a CFD window outside IVC…EVO; a spark outside 
 
 These are notes: rod/crank ratio outside 2.5–5; a TDC gap under 0.5 mm; mean piston speed over 25 m/s; φ outside the
 fuel's flammability limits.
+
+## The cylinder's mesh (E1)
+
+**New case > Engine cylinder** makes a case and opens **Mesh > Block builder** on its form. In any other blockMesh case,
+pick the Engine cylinder template. Type the sizes, then **Write and mesh**. The sizes are kept in `engine.ini`, the mesh in
+`system/blockMeshDict`. This step makes the mesh only: the piston's motion, the gas and the spark are later steps.
+
+- The axis is y. y = 0 is the crown at TDC, and the flat head is at y = the TDC gap. The mesh is made with the piston
+  where the crank window starts, which is time 0.
+- **2-D section:** a 5° wedge with a 0.01 mm hole on the axis (patch `axis`, meant for a slip condition) instead of cells
+  that shrink to nothing there. The other patches are `piston`, `head`, `liner`, `front` and `back`.
+- **Full 3-D:** an O-grid. With a bowl, the core square sits inside the bowl. Patches: `piston`, `head`, `liner`.
+- **A bowl** takes its volume from the TDC gap, so the compression ratio stays as typed.
+- **Cells** are the same size everywhere across the bore. Between crown and head they stretch with the piston, so their count
+  is set by the geometric mean of the gap at the start and the smallest gap. "or at most ... cells" works out the cell size.
+
+### Hand checks (ctest `engmesh`, `engmesh_openfoam`)
+
+- **X15 section, 0.15 mm cells, −10° to 120°:** 68.49/0.15 = 457 cells across. The gap is 20.0 mm at TDC and 21.7 mm at the
+  start, so there are √(20.0 × 21.7)/0.15 = 139 cells between crown and head. The hand-built case had 457 × 145.
+- **X15 in 3-D, 0.68 mm cells, from TDC:** 294.8 cc/(0.68 mm)³ = 938 000 cells. The hand-built LES mesh had 940 032, and QC's
+  is within 5 % of that.
+- **Volume:** checkMesh's total volume equals the slider-crank volume at the start angle to 10⁻⁴, after allowing for the flat
+  faces round the liner (a factor sin a/a, where a is the angle of one flat; 0.99873 for the 5° wedge).
+
+### The run-time estimate
+
+Cost = cells × steps × 47 core-µs. That is the X15 3-D run of 2026-12-06: 992 800 cells, 1234 steps, 3597 s on 16 cores.
+The time step is the smaller of two limits, both on the smallest cell side in the window: an acoustic Courant number of 10,
+and a flow Courant number of 0.2 at four times the mean piston speed. For the X15 LES (60°) it comes within a factor of
+2.5 of the real 82 minutes on 16 cores. It is a guide for choosing a cell size, not a promise.

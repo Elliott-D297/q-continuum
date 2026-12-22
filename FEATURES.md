@@ -326,6 +326,7 @@ names (`ctest --test-dir build -N`) or journeys (`tests/journeys/<name>.qcs`).
 | STL mesher (snappyHexMesh, cfMesh, SALOME routes, layers, stages, hand-edit merge, STEP / IGES) | `MESH_GUIDE.md`, `MESH_OVERHAUL_PLAN.md` | `stlmesh_*`, `salome_*`, `t_stl_*` |
 | Glossary, calculators, pre-flight, quality explainer, What mesh do I need?, GCI | `CALCULATORS.md` | `glossary`, `calc`, `quality`, `meshadvice`, `gci`, `preflight_shape`, `t_glossary`, `t_calc`, `t_meshq`, `t_gci` |
 | Block builder, templates, extrusion | `BLOCKMESH.md` | `bmesh`, `bmesh_openfoam`, `extrude*`, `t_blocks*`, `t_extrude` |
+| Engine cylinder mesh from bore, stroke and compression ratio (2-D section or 3-D, flat or bowl) | `ENGINE_PLAN.md`, `ENGINE_GUIDE.md` | `engine`, `engmesh`, `engmesh_openfoam`, `t_engine_mesh` |
 | Mesh tools, Fluent / STAR-CD import, presets, Allrun export, command-line mode | `MESH_OVERHAUL_PLAN.md` | `meshtools*`, `t_mesh_tools`, `t_mesh_import*`, `t_allrun` |
 | Results > Visualization | `VISUALIZATION.md` | `viz_openfoam`, `t_viz*` |
 | CalculiX part studies; program pages for CalculiX, DEME and others | `FEA_PLAN.md`, `WORKFLOW_PLAN.md` | `femesh`, `fea_routes`, `ccxmodel`, `programs`, `t_fea_part`, `t_workflow_c*`, `t_deme`, `t_programs` |

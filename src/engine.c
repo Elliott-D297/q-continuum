@@ -37,7 +37,7 @@ void eng_defaults(EngineDef *e)
     e->study = ES_COMBUSTION;
     e->bore = 0.086; e->stroke = 0.086; e->rod = 0.1435; e->cr = 10.5;
     e->crown = ECROWN_FLAT; e->bowlDia = 0.04; e->bowlDepth = 0.005;
-    e->mesh = EMESH_2D;
+    e->mesh = EMESH_2D; e->cell = 0.0005;
     e->rpm = 2000;
     e->ivc = -180; e->evo = 180; e->start = -180; e->end = 180;
     e->pIvc = 1.0e5; e->tIvc = 330; e->k = 1.35;
@@ -96,6 +96,7 @@ bool eng_load(const char *casePath, EngineDef *e)
         else if (!strcmp(k, "bowl_diameter")) e->bowlDia = d;
         else if (!strcmp(k, "bowl_depth")) e->bowlDepth = d;
         else if (!strcmp(k, "mesh")) e->mesh = word_of(ENG_MESH_WORD, EMESH__N, v, EMESH_2D);
+        else if (!strcmp(k, "cell_size")) e->cell = d;
         else if (!strcmp(k, "rpm")) e->rpm = d;
         else if (!strcmp(k, "ivc")) e->ivc = d;
         else if (!strcmp(k, "evo")) e->evo = d;
@@ -135,8 +136,8 @@ bool eng_save(const char *casePath, const EngineDef *e)
                 "# CFD time t = 0 at `start`; theta = start + 6 rpm t.\n[engine]\n");
     str_catf(&o, "study = %s\n", ENG_STUDY_WORD[e->study]);
     str_cat(&o, "\n[geometry]\n");
-    str_catf(&o, "bore = %.8g\nstroke = %.8g\nrod = %.8g\ncompression_ratio = %.8g\ncrown = %s\nbowl_diameter = %.8g\nbowl_depth = %.8g\nmesh = %s\n",
-             e->bore, e->stroke, e->rod, e->cr, ENG_CROWN_WORD[e->crown], e->bowlDia, e->bowlDepth, ENG_MESH_WORD[e->mesh]);
+    str_catf(&o, "bore = %.8g\nstroke = %.8g\nrod = %.8g\ncompression_ratio = %.8g\ncrown = %s\nbowl_diameter = %.8g\nbowl_depth = %.8g\nmesh = %s\ncell_size = %.8g\n",
+             e->bore, e->stroke, e->rod, e->cr, ENG_CROWN_WORD[e->crown], e->bowlDia, e->bowlDepth, ENG_MESH_WORD[e->mesh], e->cell);
     str_cat(&o, "\n[operating]\n");
     str_catf(&o, "rpm = %.8g\nivc = %.8g\nevo = %.8g\nstart = %.8g\nend = %.8g\npressure_ivc = %.8g\ntemperature_ivc = %.8g\npolytropic_k = %.8g\n",
              e->rpm, e->ivc, e->evo, e->start, e->end, e->pIvc, e->tIvc, e->k);

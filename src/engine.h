@@ -43,6 +43,7 @@ typedef struct {
     EngCrown crown;
     double bowlDia, bowlDepth;           /* m, a cylindrical bowl in the crown (ECROWN_BOWL) */
     EngMeshKind mesh;                    /* 2-D axisymmetric wedge or 3-D cylinder */
+    double cell;                         /* m, the mesh's cell size (engmesh.h) */
     /* operating point */
     double rpm;
     double ivc, evo;                     /* deg: inlet valve closes, exhaust valve opens (the closed part of the cycle) */

@@ -55,7 +55,7 @@ blocking the UI thread, round-trip edits, small commits, and GUI checks. In addi
 | Step | What it adds | How it's checked | State |
 |---|---|---|---|
 | E0 | Engine core: `src/engine.c` + `<case>/engine.ini`. Crank kinematics: volume, travel, piston speed and acceleration, clearance from compression ratio, mean piston speed, crank angle ↔ time. Mixture from fuel + φ + residuals. Ideal Otto cycle, motored polytropic curve, a single-zone Wiebe cycle (reference curves for E2/E6 and loads for F1 before any CFD), and the checks | Hand calculations (ctest `engine`), X15 `x15_cycle.py` numbers | **done 2026-12-13** |
-| E1 | Cylinder mesher: 2-D axisymmetric wedge (axis-hole trick) and 3-D O-grid cylinder; flat or bowl crown; a cell budget with an estimated run time | checkMesh, close to the X15 meshes | |
+| E1 | Cylinder mesher: 2-D axisymmetric wedge (axis-hole trick) and 3-D O-grid cylinder; flat or bowl crown; a cell budget with an estimated run time | checkMesh, close to the X15 meshes | **done 2026-12-22** |
 | E2 | Piston motion + motored study: moving-mesh settings and a slider-crank piston table; time steps from the acoustic Courant number | Motored pressure within 1 % of the polytropic curve | |
 | E3 | Fuels and flame speed: fuel presets (H2, CH4, propane, iso-octane), janaf thermo, the burned temperature matched; a flame-speed fit built from chemFoam runs | chemFoam against the tutorial mechanisms | |
 | E4 | Ignition and combustion (XiDyMFoam): spark position, timing and strength; Xi model; mass-weighted burned fraction; stops when the flame is gone; 10/50/90 % burn | Reproduces H2_flame and FlameFront_2D | |
@@ -103,3 +103,10 @@ and reports.
 - 2026-12-14 (side request): the y+ fix's remesh broke the user's intake (the layer plan ignored the automatic even
   surface cells: layers 3.1 cells thick, 1213 illegal faces); fixed. Iterative meshing added (`src/meshimprove.c`,
   `src/page_meshimprove.c`): after a failing Generate, passes that each change one thing, the best kept. docs/CALCULATORS.md.
+- 2026-12-22 E1 done: `src/engmesh.h/.c` (wedge and O-grid, flat or bowl crown, as a block builder model; the cell budget;
+  the run-time estimate; a new case), `src/page_engine.c` (the form on Mesh > Block builder > Engine cylinder, the New case
+  card), `cell_size` in engine.ini. Tests: ctest `engmesh` (fast), `engmesh_openfoam` (full: six cylinders through blockMesh
+  and checkMesh, volumes by hand), journey `t_engine_mesh` at five window sizes. Found: a cell size worked out from a budget
+  sits on a rounding edge, so engine.ini's 8 figures could give another mesh; it is now rounded up to 4 figures. The case
+  made is mesh only: XiDyMFoam's controlDict, no fields, no piston motion. Next: E2, the moving piston and the motored run
+  (the mesh is made at the window's start, where `pointDisplacementy` is 0).

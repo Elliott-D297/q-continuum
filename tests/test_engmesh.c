@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "engcase.h"
 #include "engmesh.h"
 #include "pl_util.h"
 

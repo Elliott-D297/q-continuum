@@ -42,8 +42,5 @@ double eng_mesh_cell_for(const EngineDef *e, double cells);
 typedef struct { double dt, steps, coreHours; } EngCost;
 void   eng_mesh_cost(const EngineDef *e, const EngMeshInfo *in, EngCost *c);
 
-/* a new case holding the engine: engine.ini, system/ (controlDict, fvSchemes, fvSolution, blockMeshDict), and
-   mesher/blocks.ini, which opens Mesh on the engine */
-bool   eng_case_write(const char *dir, const EngineDef *e, char *err, int cap);
 char  *eng_mesh_dict(const EngineDef *e, const BmModel *m);     /* the blockMeshDict's text (malloc'd) */
 #endif

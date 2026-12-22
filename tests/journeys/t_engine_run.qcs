@@ -1,0 +1,72 @@
+# Engine plan E2: an engine case runs from the card without setting anything up: Write and mesh marks the planes the piston
+# moves, Run case moves the piston and the form says how close the pressure came to p V^k; new sizes drop that line and set the
+# run up again, keeping a hand-edited file it has to change as .bak.
+budget p95 120 max 900
+click nav:new case
+wait 5
+click starter-engine
+wait 15
+assert page Mesh
+assert text a highest pressure of 23.91 bar
+assert not text The run reached
+# a short window and coarse cells, to be quick
+click en-start
+key A ctrl
+enter -60
+click en-end
+key A ctrl
+enter 60
+click en-crown#1
+wait 3
+click en-bowld
+key A ctrl
+enter 45
+click en-bowlh
+key A ctrl
+enter 20
+click en-cell
+key A ctrl
+enter 0.8
+wait 3
+screenshot $OUT/1_form.png
+click bk-mesh
+wait-until job running timeout 10
+wait-until job finished timeout 40
+assert log log.checkMesh Mesh OK.
+assert log log.topoSet.engine crown
+assert log constant/polyMesh/faceZones bowlFloor
+assert log system/controlDict rhoPimpleFoam
+click nav:run
+wait-until page Run
+wait 10
+screenshot $OUT/2_run_page.png
+click run-go
+wait-until job running timeout 20
+sleep 3
+assert job running
+assert not text heading for trouble
+screenshot $OUT/3_running.png
+wait-until job finished timeout 120
+assert log log.rhoPimpleFoam End
+wait 20
+screenshot $OUT/4_ran.png
+click chart-tab#1
+wait 10
+screenshot $OUT/4b_monitor.png
+page mesh
+wait 10
+assert text The run reached 60°
+assert text highest pressure 23.9
+assert text p V^k
+hover en-car
+wait 10
+screenshot $OUT/5_result.png
+# another speed: the piston's table changes, and the results are no longer this engine's
+click en-rpm
+key A ctrl
+enter 3000
+wait 3
+click bk-write
+wait 150
+assert not text The run reached
+assert log constant/tables/pistonMotion 3000 rpm

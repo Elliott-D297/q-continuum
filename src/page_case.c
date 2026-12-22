@@ -64,6 +64,7 @@ void app_generate_mesh(void)
     least_case(A.cs->s.path);                              /* a new case with only controlDict: checkMesh needs fvSchemes and fvSolution (plan step 12 walk-through) */
     job_reset(A.cj, "Mesh");
     if (bm) job_add(A.cj, "blockMesh", "blockMesh", "blockMesh", "log.blockMesh", false);
+    if (bm) engine_mesh_steps(A.cs->s.path, A.cj);
     if (sn) {
         pl_join(p, sizeof p, A.cs->s.path, "system/surfaceFeatureExtractDict");
         if (pl_is_file(p)) job_add(A.cj, "surfaceFeatureExtract", "surfaceFeatureExtract", "surfaceFeatureExtract", "log.surfaceFeatureExtract", false);

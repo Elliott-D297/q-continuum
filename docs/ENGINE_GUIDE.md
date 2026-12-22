@@ -103,7 +103,7 @@ fuel's flammability limits.
 
 **New case > Engine cylinder** makes a case and opens **Mesh > Block builder** on its form. In any other blockMesh case,
 pick the Engine cylinder template. Type the sizes, then **Write and mesh**. The sizes are kept in `engine.ini`, the mesh in
-`system/blockMeshDict`. This step makes the mesh only: the piston's motion, the gas and the spark are later steps.
+`system/blockMeshDict`. The run that goes with it is the next section.
 
 - The axis is y. y = 0 is the crown at TDC, and the flat head is at y = the TDC gap. The mesh is made with the piston
   where the crank window starts, which is time 0.
@@ -129,3 +129,30 @@ Cost = cells × steps × 47 core-µs. That is the X15 3-D run of 2026-12-06: 992
 The time step is the smaller of two limits, both on the smallest cell side in the window: an acoustic Courant number of 10,
 and a flow Courant number of 0.2 at four times the mean piston speed. For the X15 LES (60°) it comes within a factor of
 2.5 of the real 82 minutes on 16 cores. It is a guide for choosing a cell size, not a promise.
+
+## The motored run (E2)
+
+A motored engine is turned over with no spark: the piston squeezes the gas and lets it out again. **Write and mesh** sets the
+run up along with the mesh; then press **Run case**. The form shows the pressure to expect, and after the run how close it came.
+Monitors on the Run page has the mean pressure and temperature against time.
+
+- **Set up:** rhoPimpleFoam, one gas with a constant k, no heat through the walls, laminar. There is no turbulence and no heat
+  loss yet, so a real motored engine reads lower.
+- **The start:** the gas at rest, squeezed by p V^k from the pressure and temperature as the inlet valve closes.
+- **The piston** follows the slider crank from a table every 0.1 deg (`constant/tables/pistonMotion`). The cells between crown and
+  head stretch evenly; a bowl moves with the piston unchanged.
+- **Changing the engine** and writing again updates only the files that change. If you had edited one of those by hand, your
+  version is kept as `.bak`.
+- **A case with fields of its own** gets the mesh only.
+- The residuals of p and h sit near 1 all through the run. That is normal here: OpenFOAM scales them by how much the field
+  varies in space, and the gas is nearly the same everywhere. The Run page's alert leaves them out for an engine.
+
+### Hand checks (ctest `engcase`, `engcase_openfoam`)
+
+- **The table**, 2000 rpm from BDC, so 1 deg = 1/12000 s: the piston is up 86 mm at 15 ms (TDC), and 86 - 49.594 = 36.406 mm
+  at 7.5 ms (-90 deg).
+- **The peak:** 1 bar x 10.5^1.35 = 23.91 bar and 330 K x 10.5^0.35 = 751.5 K at TDC.
+- **The time step:** the default engine at 0.8 mm cells, BDC to BDC. The largest difference from p V^k was 0.26 % at 0.25 deg,
+  0.53 % at 0.5 deg and 1.07 % at 1 deg: in proportion, as a first-order scheme should. 0.25 deg is used.
+- **Five engines** (2-D flat, 2-D and 3-D with a 20 mm bowl, 3-D on four processes, the X15): within 0.27 %, and checkMesh passes
+  the mesh at TDC and at the end.

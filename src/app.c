@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "app.h"
+#include "engcase.h"
 #include "fea_int.h"
 #include "allrun.h"
 #include "teach.h"
@@ -126,7 +127,8 @@ static void red_alert_tick(double now)
     char adj[16] = "", mc[32] = "";
     if (cd) { fd_get(cd, "adjustTimeStep", adj, sizeof adj); fd_get(cd, "maxCo", mc, sizeof mc); }
     bool adjust = !strcmp(adj, "yes") || !strcmp(adj, "on") || !strcmp(adj, "true");
-    red_alert_check(m, adjust, atof(mc), &A.alert);
+    char z[PL_PATH]; pl_join(z, sizeof z, A.cs->s.path, ENC_ZONES_DICT);      /* an engine's moving piston (engcase.h) */
+    red_alert_check(m, adjust, atof(mc), pl_is_file(z), &A.alert);
     /* Continue: quiet until it gets worse, or 100 more steps go by still alerting */
     if (A.alertDismissLevel && m && (A.alert.level > A.alertDismissLevel || m->steps > A.alertDismissSteps + 100)) A.alertDismissLevel = 0;
     bool shown = A.alert.level > 0 && !A.alertDismissLevel;

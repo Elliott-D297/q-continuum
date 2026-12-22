@@ -42,7 +42,7 @@ static void add(Alert *a, int level, const char *fmt, ...)
 
 static int popcount64(unsigned long long x) { int n = 0; while (x) { x &= x - 1; n++; } return n; }
 
-int red_alert_check(const LogMon *m, bool adjustDt, double maxCo, Alert *out)
+int red_alert_check(const LogMon *m, bool adjustDt, double maxCo, bool squeezed, Alert *out)
 {
     memset(out, 0, sizeof *out);
     if (!m || m->ended || m->fatal || m->steps < 5) return 0;
@@ -53,6 +53,7 @@ int red_alert_check(const LogMon *m, bool adjustDt, double maxCo, Alert *out)
         if (s->n < 5) continue;
         float last = s->vi[s->n - 1];
         if (isnan(last) || isinf(last)) { add(out, RA_ALERT, "The %s residual is not a number: the solution has blown up.", s->name); out->kind |= RA_RESIDUAL; continue; }
+        if (squeezed && (!strcmp(s->name, "p") || !strcmp(s->name, "h") || !strcmp(s->name, "e"))) continue;
         float mn = INFINITY;
         for (int k = 0; k < s->n; k++) if (s->vi[k] > 0 && s->vi[k] < mn) mn = s->vi[k];
         float med = median3(s);

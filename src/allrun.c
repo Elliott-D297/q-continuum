@@ -5,6 +5,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include "engcase.h"
 #include "allrun.h"
 
 void allrun_step(Str *out, const char *label, const char *cmd, const char *log)
@@ -34,7 +35,10 @@ bool recipe_mesh_steps(const char *casePath, Str *out)
     char *t = pl_read_file(p, NULL);
     if (t) { str_cat(out, t); free(t); return true; }
     pl_join(p, sizeof p, casePath, "system/blockMeshDict");
-    if (pl_is_file(p)) { str_cat(out, "# the mesh: blockMesh (no other way of making it was recorded)\n"); allrun_step(out, "blockMesh", "blockMesh", "log.blockMesh"); return true; }
+    if (pl_is_file(p)) { str_cat(out, "# the mesh: blockMesh (no other way of making it was recorded)\n"); allrun_step(out, "blockMesh", "blockMesh", "log.blockMesh");
+        pl_join(p, sizeof p, casePath, ENC_ZONES_DICT);                 /* an engine: the planes its piston moves (engcase.h) */
+        if (pl_is_file(p)) allrun_step(out, "topoSet", "topoSet -dict " ENC_ZONES_DICT, "log.topoSet.engine");
+        return true; }
     return false;
 }
 

@@ -243,35 +243,3 @@ char *eng_mesh_dict(const EngineDef *e, const BmModel *m)
     snprintf(note + k, sizeof note - (size_t)k, "cells %.4g mm. The axis is y; y = 0 is the crown at TDC, the head is at y = %.5g mm.", e->cell * 1e3, eng_clearance(e) * 1e3);
     return bm_write(m, note);
 }
-
-#define HDR(obj) "FoamFile { version 2.0; format ascii; class dictionary; object " obj "; }\n\n"
-bool eng_case_write(const char *dir, const EngineDef *e, char *err, int cap)
-{
-    BmModel *m = malloc(sizeof *m);
-    if (!m) { snprintf(err, (size_t)cap, "Out of memory"); return false; }
-    bool ok = eng_mesh_model(e, m, err, cap);
-    char *dict = ok ? eng_mesh_dict(e, m) : NULL;
-    free(m);
-    if (!ok) return false;
-    char cd[900];
-    double dt = 1 / (6 * e->rpm);                                     /* one degree */
-    snprintf(cd, sizeof cd, HDR("controlDict") "// Time 0 is %g deg crank and the end is %g deg, at %g rpm (engine.ini).\napplication     XiDyMFoam;\n"
-             "startFrom       latestTime;\nstartTime       0;\nstopAt          endTime;\nendTime         %.8g;\ndeltaT          1e-07;\n"
-             "writeControl    adjustable;\nwriteInterval   %.8g;    // 5 deg crank\nwriteFormat     binary;\nwritePrecision  8;\nrunTimeModifiable true;\n"
-             "adjustTimeStep  yes;\nmaxCo           0.2;\n", e->start, e->end, e->rpm, (e->end - e->start) * dt, 5 * dt);
-    const char *F[][2] = {
-        { "system/controlDict", cd },
-        { "system/fvSchemes", HDR("fvSchemes") "ddtSchemes { default Euler; }\ngradSchemes { default Gauss linear; }\ndivSchemes { default none; }\n"
-          "laplacianSchemes { default Gauss linear corrected; }\ninterpolationSchemes { default linear; }\nsnGradSchemes { default corrected; }\n" },
-        { "system/fvSolution", HDR("fvSolution") "solvers {}\nPIMPLE {}\n" },
-        { "system/blockMeshDict", dict },
-        { "mesher/blocks.ini", "# Q-Continuum, Mesh > Block builder: system/blockMeshDict was written from engine.ini\ntemplate = engine\n" },
-        { "constant/.keep", "" } };
-    for (size_t i = 0; ok && i < sizeof F / sizeof F[0]; i++) {
-        char p[PL_PATH], d[PL_PATH]; pl_join(p, sizeof p, dir, F[i][0]); pl_dirname(d, sizeof d, p);
-        if (!pl_mkdirs(d) || !pl_write_file(p, F[i][1], strlen(F[i][1]))) { snprintf(err, (size_t)cap, "Could not write %s", F[i][0]); ok = false; }
-    }
-    free(dict);
-    if (ok && !eng_save(dir, e)) { snprintf(err, (size_t)cap, "Could not write engine.ini"); ok = false; }
-    return ok;
-}

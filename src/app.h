@@ -383,9 +383,10 @@ void  meshq_open(void);                                       /* page_meshadvice
 void  meshq_modal(bool *close);                               /* draw_modals, MD_MESHQ */
 /* page_engine.c: the engine cylinder (docs/ENGINE_PLAN.md E1): its form on Mesh > Block builder, its New case card */
 bool  blocks_num_row(const char *id, float x, float y, float lw, float fw, const char *label, const char *unit, double *v, double lo, double hi);
-float engine_form(EngineDef *e, float x, float y, float w, bool *changed);
+float engine_form(Case *c, EngineDef *e, float x, float y, float w, bool *changed);
 bool  engine_mesh_ok(const EngineDef *e, char *out, size_t cap);   /* false: out says what stops it being meshed; true: notes */
 void  engine_new_case_card(Rectangle card);
+void  engine_mesh_steps(const char *casePath, Job *j);              /* after blockMesh: the planes a moving piston needs (engcase.h) */
 bool  extrude_add_steps(Case *c, Job *j);               /* page_blocks.c: Generate mesh's extrusion steps (mesher/extrude.ini) */                             /* page_run.c: the processes the next run will use */
 /* page_setup.c: the walls' y+ from a run (mean, greatest) against the setup's wall treatment: a line saying so (out), and
    0 it suits, 1 it doesn't (the line says what to change), -1 nothing to say (laminar, no y+) */

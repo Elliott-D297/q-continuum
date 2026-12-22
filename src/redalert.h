@@ -16,7 +16,9 @@ typedef struct {
     char text[1200];             /* one line per sign, in numbers */
 } Alert;
 
-/* adjustDt / maxCo from the case's controlDict; returns the level */
-int red_alert_check(const LogMon *m, bool adjustDt, double maxCo, Alert *out);
+/* adjustDt / maxCo from the case's controlDict; squeezed: a piston squeezes a gas that is nearly the same everywhere, so the
+   initial residuals of p and its energy, scaled by how much they vary in space, sit near 1 in a good run and their rise is
+   no sign (docs/ENGINE_GUIDE.md, E2). Returns the level */
+int red_alert_check(const LogMon *m, bool adjustDt, double maxCo, bool squeezed, Alert *out);
 
 #endif

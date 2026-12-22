@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "app.h"
+#include "engcase.h"
 #include "bmesh.h"
 #include "engmesh.h"
 #include "extrude.h"
@@ -151,7 +152,7 @@ static void use_engine(void)
 static void hand_edit(void)
 {
     if (B.tmpl >= 0) ui_toast(TOAST_INFO, "Edited by hand: the %s template's settings no longer apply", BM_TEMPLATES[B.tmpl].name);
-    if (B.eng) ui_toast(TOAST_INFO, "Edited by hand: the engine's sizes no longer describe this mesh");
+    if (B.eng) ui_toast(TOAST_INFO, "Edited by hand: the engine's sizes and its piston's motion no longer match this mesh");
     B.tmpl = -1; B.eng = false; B.dirty = true; B.fromFile = false;
     changed();
 }
@@ -205,7 +206,13 @@ static bool save(Case *c, bool mesh)
     }
     if (f) fd_free(f);
     if (!ok) { ui_toast(TOAST_ERR, "Could not write system/blockMeshDict"); return false; }
-    if (B.eng && !eng_save(c->s.path, &B.E)) ui_toast(TOAST_ERR, "Could not write engine.ini: the mesh is written, its sizes are not");
+    if (B.eng) {
+        char why[400] = ""; int kept = 0;
+        if (eng_case_runs(c->s.path)) {
+            if (!eng_case_update(c->s.path, &B.E, &kept, why, sizeof why)) ui_toast(TOAST_ERR, "The mesh is written, the run's files are not: %s", why);
+            else if (kept) ui_toast(TOAST_WARN, "%d file%s you had edited changed with the engine: yours %s kept as .bak", kept, kept == 1 ? "" : "s", kept == 1 ? "is" : "are");
+        } else if (!eng_save(c->s.path, &B.E)) ui_toast(TOAST_ERR, "Could not write engine.ini: the mesh is written, its sizes are not");
+    }
     ini_save(c->s.path);
     B.dirty = false; B.fromFile = true; B.readOnly = false;
     B.sig = file_sig(p);
@@ -506,7 +513,7 @@ static float engine_part(Case *c, float x, float y, float w)
 {
     bool wide = w >= 900, ch = false;
     float fw = wide ? 420 : w, fy = y;
-    fy += engine_form(&B.E, x, fy, fw, &ch);
+    fy += engine_form(c, &B.E, x, fy, fw, &ch);
     if (ch) use_engine();
     fy += write_buttons(c, x, fy, fw);
     float py = wide ? y : fy + 6, ph = wide ? fminf(620, fmaxf(380, fy - y)) : 380;

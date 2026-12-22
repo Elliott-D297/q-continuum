@@ -56,7 +56,7 @@ blocking the UI thread, round-trip edits, small commits, and GUI checks. In addi
 |---|---|---|---|
 | E0 | Engine core: `src/engine.c` + `<case>/engine.ini`. Crank kinematics: volume, travel, piston speed and acceleration, clearance from compression ratio, mean piston speed, crank angle ↔ time. Mixture from fuel + φ + residuals. Ideal Otto cycle, motored polytropic curve, a single-zone Wiebe cycle (reference curves for E2/E6 and loads for F1 before any CFD), and the checks | Hand calculations (ctest `engine`), X15 `x15_cycle.py` numbers | **done 2026-12-13** |
 | E1 | Cylinder mesher: 2-D axisymmetric wedge (axis-hole trick) and 3-D O-grid cylinder; flat or bowl crown; a cell budget with an estimated run time | checkMesh, close to the X15 meshes | **done 2026-12-22** |
-| E2 | Piston motion + motored study: moving-mesh settings and a slider-crank piston table; time steps from the acoustic Courant number | Motored pressure within 1 % of the polytropic curve | |
+| E2 | Piston motion + motored study: moving-mesh settings and a slider-crank piston table; time steps from the acoustic Courant number | Motored pressure within 1 % of the polytropic curve | **done 2026-12-22** |
 | E3 | Fuels and flame speed: fuel presets (H2, CH4, propane, iso-octane), janaf thermo, the burned temperature matched; a flame-speed fit built from chemFoam runs | chemFoam against the tutorial mechanisms | |
 | E4 | Ignition and combustion (XiDyMFoam): spark position, timing and strength; Xi model; mass-weighted burned fraction; stops when the flame is gone; 10/50/90 % burn | Reproduces H2_flame and FlameFront_2D | |
 | E5 | Charge motion and turbulence: swirl, tumble, synthetic turbulence written by QC; RANS (k-ε) or LES (kEqn) | Swirl/tumble ratios read back | |
@@ -110,3 +110,13 @@ and reports.
   sits on a rounding edge, so engine.ini's 8 figures could give another mesh; it is now rounded up to 4 figures. The case
   made is mesh only: XiDyMFoam's controlDict, no fields, no piston motion. Next: E2, the moving piston and the motored run
   (the mesh is made at the window's start, where `pointDisplacementy` is 0).
+- 2026-12-22 E2 done: `src/engcase.h/.c` (the motored case in rhoPimpleFoam, its files kept in step with engine.ini, the
+  comparison with p V^k), "The gas" and the run's result on the engine form, a topoSet step after blockMesh. Tests: ctest
+  `engcase` (fast), `engcase_openfoam` (full: five engines BDC to BDC, all within 0.27 %), journey `t_engine_run`. Choices:
+  the mesh moves by displacementInterpolation on faceZones (bowl floor, crown, deck), not the X15's
+  displacementComponentLaplacian, because a Laplacian would let a bowl's cells lag behind the piston on a long stroke. The
+  time step is 0.25 deg or flow Courant 0.5, **not** the acoustic Courant number the plan named: runs at 0.06 to 1 deg were
+  all stable, the error growing in step with it (0.06 % to 1.07 %). The acoustic limit stays in the flame estimate (E4), where
+  the X15 runs needed it. Found: the yellow alert went off on good runs (p and h residuals near 1 in a nearly uniform gas), so
+  redalert.c leaves those two out for engine cases. In v2606's displacementInterpolation the tables must be listed in the
+  faceZones' own order (it indexes one by the other). Laminar, adiabatic walls: heat loss needs E5's turbulence. Next: E3.

@@ -302,7 +302,7 @@ static int alert_on_text(const char *text, bool adjust, double maxCo, Alert *a)
 {
     LogMon m; memset(&m, 0, sizeof m);
     logmon_feed(&m, text, (int)strlen(text));
-    int l = red_alert_check(&m, adjust, maxCo, a);
+    int l = red_alert_check(&m, adjust, maxCo, false, a);
     logmon_reset(&m);
     return l;
 }
@@ -343,6 +343,16 @@ static void test_redalert(void)
         str_catf(&b, "Time = %g\n\nCourant Number mean: 0.1 max: 0.5\nsmoothSolver:  Solving for Ux, Initial residual = %g, Final residual = 1e-9, No Iterations 3\n", i * 0.01, r);
     }
     CHECK(alert_on_text(b.s, false, 0, &a) == RA_ALERT && (a.kind & RA_RESIDUAL) && strstr(a.text, "Ux"), "growing residual: %s", a.text);
+    {   /* an engine's piston: p rising the same way is no sign, U still is (docs/ENGINE_PLAN.md E2) */
+        Str q; str_init(&q);
+        for (const char *s = b.s; *s; s++) { if (!strncmp(s, "for Ux,", 7)) { str_cat(&q, "for p,"); s += 6; } else str_catf(&q, "%c", *s); }
+        LogMon m; memset(&m, 0, sizeof m); logmon_feed(&m, q.s, (int)q.len);
+        CHECK(red_alert_check(&m, false, 0, false, &a) == RA_ALERT && red_alert_check(&m, false, 0, true, &a) == RA_NONE, "a squeezed gas's p: %s", a.text);
+        logmon_reset(&m); str_free(&q);
+        memset(&m, 0, sizeof m); logmon_feed(&m, b.s, (int)b.len);
+        CHECK(red_alert_check(&m, false, 0, true, &a) == RA_ALERT, "a squeezed gas's U still alerts");
+        logmon_reset(&m);
+    }
     str_free(&b); str_init(&b);
     for (int i = 1; i <= 30; i++)
         str_catf(&b, "Courant Number mean: 0.1 max: 0.9\ndeltaT = %g\nTime = %g\n\nsmoothSolver:  Solving for Ux, Initial residual = 1e-4, Final residual = 1e-9, No Iterations 3\n",

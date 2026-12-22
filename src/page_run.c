@@ -464,7 +464,7 @@ static void build_steps(Case *c, Job *j, int np, bool slurm)
             if (!on) continue;
             switch (s) {
             case ST_RESTORE: job_add(j, "restore0", STEP_LABEL[s], RUNFUNCTIONS "restore0Dir 2>&1", "log.restore0", false); break;
-            case ST_BLOCKMESH: job_add(j, "blockMesh", "blockMesh", "blockMesh", "log.blockMesh", false); break;
+            case ST_BLOCKMESH: job_add(j, "blockMesh", "blockMesh", "blockMesh", "log.blockMesh", false); engine_mesh_steps(A.cs->s.path, j); break;
             case ST_FEATURES: job_add(j, "features", "surfaceFeatureExtract", "surfaceFeatureExtract", "log.surfaceFeatureExtract", false); break;
             case ST_SNAPPY: job_add(j, "snappy", "snappyHexMesh", SNAPPY_CMD, "log.snappyHexMesh", false); break;
             case ST_CHECK: job_add(j, "checkMesh", "checkMesh", "checkMesh", "log.checkMesh", false); break;
